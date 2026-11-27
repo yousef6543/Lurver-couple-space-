@@ -1,0 +1,830 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createSeedState, type ChatStoreState, type SharedSpaceState } from '../data/seedData';
+import {
+  normalizeScratchpadText,
+  type ActivityUpdate,
+  type PartnerName,
+  type SavingsGoal,
+  type SharedEvent,
+  type SharedExpense,
+  type SharedMemory,
+  type SharedTask,
+  type StudySessionLog,
+} from '../utils/spaceLogic';
+import { ambientAudio } from '../utils/ambientAudio';
+import type { SharedHealthState } from '../utils/healthCareLogic';
+
+export type AppView = 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health';
+export type RoomSubTab = 'study' | 'music';
+export type ThemeMode = 'light' | 'dark';
+
+const STORAGE_KEY = 'ss-shared-space-v2';
+const THEME_KEY = 'ss-user';
+
+interface SpaceContextValue {
+  theme: ThemeMode;
+  activePartner: PartnerName;
+  peerPartner: PartnerName;
+  setThemeMode: (mode: ThemeMode) => void;
+  view: AppView;
+  setView: (view: AppView) => void;
+  roomSubTab: RoomSubTab;
+  setRoomSubTab: (tab: RoomSubTab) => void;
+  openRooms: (tab: RoomSubTab) => void;
+  state: SharedSpaceState;
+  // Tasks
+  toggleTask: (id: string) => void;
+  addTask: (task: Omit<SharedTask, 'id'>) => void;
+  updateTask: (id: string, patch: Partial<SharedTask>) => void;
+  deleteTask: (id: string) => void;
+  // Calendar
+  addEvent: (event: Omit<SharedEvent, 'id'>) => void;
+  updateEvent: (id: string, patch: Partial<SharedEvent>) => void;
+  deleteEvent: (id: string) => void;
+  // Money
+  addGoal: (goal: Omit<SavingsGoal, 'id'>) => void;
+  contributeGoal: (id: string, amount: number) => void;
+  deleteGoal: (id: string) => void;
+  addExpense: (expense: Omit<SharedExpense, 'id'>) => void;
+  deleteExpense: (id: string) => void;
+  settleAllExpenses: () => void;
+  // Study
+  studySecondsLeft: number;
+  studyTotalSeconds: number;
+  studyRunning: boolean;
+  studyMode: 'pomodoro' | 'deep' | 'custom';
+  studyPhase: 'focus' | 'break';
+  studyLabel: string;
+  setStudyLabel: (label: string) => void;
+  startPauseStudy: () => void;
+  resetStudy: () => void;
+  selectStudyPreset: (mode: 'pomodoro' | 'deep' | 'custom', focusMins: number) => void;
+  logStudySession: (session: Omit<StudySessionLog, 'id' | 'completedAt'>) => void;
+  // Memories
+  addMemory: (memory: Omit<SharedMemory, 'id' | 'createdAt' | 'paletteSeed'>) => void;
+  toggleFavoriteMemory: (id: string) => void;
+  deleteMemory: (id: string) => void;
+  // Chat
+  updateChat: (updater: (prev: ChatStoreState) => ChatStoreState) => void;
+  // Scratchpad
+  updateScratchpad: (content: string) => void;
+  clearScratchpad: () => void;
+  // Health & Care
+  updateHealth: (
+    updater: (prev: SharedHealthState) => SharedHealthState,
+    activity?: { headline: string; detail: string }
+  ) => void;
+  // Settings & Data
+  setAnniversaryDate: (isoDate: string) => void;
+  exportBackupJson: () => string;
+  importBackupJson: (jsonStr: string) => boolean;
+  resetDemoData: () => void;
+  // UI Modals & Toast
+  toastMessage: string | null;
+  showToast: (msg: string) => void;
+  searchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
+  plannerOpen: boolean;
+  plannerContext: string;
+  openPlanner: (context?: string) => void;
+  closePlanner: () => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+}
+
+const SpaceContext = createContext<SpaceContextValue | null>(null);
+
+function mergeHealthState(
+  raw: Partial<SharedHealthState> | undefined,
+  seed: SharedHealthState
+): SharedHealthState {
+  if (!raw || typeof raw !== 'object') return seed;
+  return {
+    period: {
+      ...seed.period,
+      ...(raw.period ?? {}),
+      loggedPeriodDates: Array.isArray(raw.period?.loggedPeriodDates)
+        ? raw.period.loggedPeriodDates
+        : seed.period.loggedPeriodDates,
+      dailyLogs:
+        raw.period?.dailyLogs && typeof raw.period.dailyLogs === 'object'
+          ? raw.period.dailyLogs
+          : seed.period.dailyLogs,
+      weightLogs: Array.isArray(raw.period?.weightLogs) ? raw.period.weightLogs : seed.period.weightLogs,
+      temperatureLogs: Array.isArray(raw.period?.temperatureLogs)
+        ? raw.period.temperatureLogs
+        : seed.period.temperatureLogs,
+    },
+    cancerCare: {
+      ...seed.cancerCare,
+      ...(raw.cancerCare ?? {}),
+      symptomLogs: Array.isArray(raw.cancerCare?.symptomLogs)
+        ? raw.cancerCare.symptomLogs
+        : seed.cancerCare.symptomLogs,
+      medications: Array.isArray(raw.cancerCare?.medications)
+        ? raw.cancerCare.medications
+        : seed.cancerCare.medications,
+      appointments: Array.isArray(raw.cancerCare?.appointments)
+        ? raw.cancerCare.appointments
+        : seed.cancerCare.appointments,
+      doctorQuestions: Array.isArray(raw.cancerCare?.doctorQuestions)
+        ? raw.cancerCare.doctorQuestions
+        : seed.cancerCare.doctorQuestions,
+      supportFeed: Array.isArray(raw.cancerCare?.supportFeed)
+        ? raw.cancerCare.supportFeed
+        : seed.cancerCare.supportFeed,
+      careTeam: {
+        ...seed.cancerCare.careTeam,
+        ...(raw.cancerCare?.careTeam ?? {}),
+      },
+    },
+  };
+}
+
+function loadInitialState(): SharedSpaceState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SharedSpaceState>;
+      const seed = createSeedState();
+      return {
+        anniversaryDate: parsed.anniversaryDate || seed.anniversaryDate,
+        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : seed.tasks,
+        events: Array.isArray(parsed.events) ? parsed.events : seed.events,
+        goals: Array.isArray(parsed.goals) ? parsed.goals : seed.goals,
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : seed.expenses,
+        studySessions: Array.isArray(parsed.studySessions) ? parsed.studySessions : seed.studySessions,
+        memories: Array.isArray(parsed.memories) ? parsed.memories : seed.memories,
+        activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
+        chat: parsed.chat && Array.isArray(parsed.chat.us) ? parsed.chat : seed.chat,
+        scratchpad:
+          parsed.scratchpad && typeof parsed.scratchpad.content === 'string'
+            ? {
+                content: normalizeScratchpadText(parsed.scratchpad.content),
+                updatedBy: parsed.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
+                updatedAt:
+                  typeof parsed.scratchpad.updatedAt === 'number'
+                    ? parsed.scratchpad.updatedAt
+                    : seed.scratchpad.updatedAt,
+              }
+            : seed.scratchpad,
+        health: mergeHealthState(parsed.health, seed.health),
+      };
+    }
+  } catch {
+    // Ignore storage parse failure
+  }
+  return createSeedState();
+}
+
+function loadInitialTheme(): ThemeMode {
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // Ignore
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
+export function SpaceProvider({ children }: { children: React.ReactNode }) {
+  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+  const [view, setView] = useState<AppView>('home');
+  const [roomSubTab, setRoomSubTab] = useState<RoomSubTab>('study');
+  const [state, setState] = useState<SharedSpaceState>(loadInitialState);
+
+  // Study timer state shared between Home & Study Room
+  const [studyMode, setStudyMode] = useState<'pomodoro' | 'deep' | 'custom'>('pomodoro');
+  const [studyPhase, setStudyPhase] = useState<'focus' | 'break'>('focus');
+  const [studyTotalSeconds, setStudyTotalSeconds] = useState(25 * 60);
+  const [studySecondsLeft, setStudySecondsLeft] = useState(25 * 60);
+  const [studyRunning, setStudyRunning] = useState(false);
+  const [studyLabel, setStudyLabel] = useState('Focus together');
+
+  // Modals & toast
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [plannerOpen, setPlannerOpen] = useState(false);
+  const [plannerContext, setPlannerContext] = useState('general');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  const activePartner: PartnerName = theme === 'light' ? 'Syasya' : 'Yousef';
+  const peerPartner: PartnerName = theme === 'light' ? 'Yousef' : 'Syasya';
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2600);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
+
+  // Persist + broadcast cross-tab updates
+  const persistState = useCallback((next: SharedSpaceState) => {
+    try {
+      const chatSanitized: ChatStoreState = {
+        ...next.chat,
+        us: next.chat.us.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
+        sv: next.chat.sv.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
+      };
+      const payload = JSON.stringify({ ...next, chat: chatSanitized });
+      localStorage.setItem(STORAGE_KEY, payload);
+      channelRef.current?.postMessage({ type: 'SPACE_SYNC', state: { ...next, chat: chatSanitized } });
+    } catch {
+      // Quota or private mode
+    }
+  }, []);
+
+  const commitState = useCallback(
+    (updater: (prev: SharedSpaceState) => SharedSpaceState) => {
+      setState((prev) => {
+        const next = updater(prev);
+        persistState(next);
+        return next;
+      });
+    },
+    [persistState]
+  );
+
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('syasya-yousef-space');
+      channelRef.current = ch;
+      ch.onmessage = (e) => {
+        if (e.data?.type === 'SPACE_SYNC' && e.data.state) {
+          setState(e.data.state);
+        }
+      };
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY && e.newValue) {
+        try {
+          setState(JSON.parse(e.newValue));
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      channelRef.current?.close();
+    };
+  }, []);
+
+  // Global Cmd/Ctrl+K shortcut for search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const pushActivity = (
+    prev: SharedSpaceState,
+    actor: PartnerName,
+    headline: string,
+    detail: string,
+    targetView: ActivityUpdate['targetView']
+  ): ActivityUpdate[] => {
+    const entry: ActivityUpdate = {
+      id: `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      actor,
+      headline,
+      detail,
+      timestamp: Date.now(),
+      targetView,
+    };
+    return [entry, ...prev.activities].slice(0, 20);
+  };
+
+  // Study timer interval
+  useEffect(() => {
+    if (!studyRunning) return;
+    const iv = window.setInterval(() => {
+      setStudySecondsLeft((prev) => {
+        if (prev <= 1) {
+          setStudyRunning(false);
+          ambientAudio.playChime();
+          const mins = Math.max(1, Math.round(studyTotalSeconds / 60));
+          if (studyPhase === 'focus') {
+            commitState((s) => ({
+              ...s,
+              studySessions: [
+                {
+                  id: `ss_${Date.now().toString(36)}`,
+                  title: studyLabel || 'Focus session',
+                  minutes: mins,
+                  mode: studyMode,
+                  participant: activePartner,
+                  completedAt: Date.now(),
+                },
+                ...s.studySessions,
+              ],
+              activities: pushActivity(
+                s,
+                activePartner,
+                `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} completed a ${mins}m study session`,
+                studyLabel || 'Great focus!',
+                'rooms'
+              ),
+            }));
+            showToast(`Study session complete · +${mins}m logged`);
+          }
+          return studyTotalSeconds;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(iv);
+  }, [studyRunning, studyTotalSeconds, studyPhase, studyLabel, studyMode, activePartner, commitState, showToast]);
+
+  const setThemeMode = useCallback((mode: ThemeMode) => {
+    setTheme(mode);
+  }, []);
+
+  const openRooms = useCallback((tab: RoomSubTab) => {
+    setRoomSubTab(tab);
+    setView('rooms');
+  }, []);
+
+  // Tasks mutations
+  const toggleTask = useCallback(
+    (id: string) => {
+      commitState((prev) => {
+        const target = prev.tasks.find((t) => t.id === id);
+        if (!target) return prev;
+        const nextDone = !target.done;
+        const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+        return {
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === id ? { ...t, done: nextDone } : t)),
+          activities: nextDone
+            ? pushActivity(
+                prev,
+                activePartner,
+                `${emoji} ${activePartner} checked off “${target.title}”`,
+                'You’re both making progress.',
+                'tasks'
+              )
+            : prev.activities,
+        };
+      });
+    },
+    [activePartner, commitState]
+  );
+
+  const addTask = useCallback(
+    (task: Omit<SharedTask, 'id'>) => {
+      const id = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      commitState((prev) => ({
+        ...prev,
+        tasks: [{ ...task, id }, ...prev.tasks],
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${emoji} ${activePartner} added task “${task.title}”`,
+          `${task.assignee} · ${task.dueTime}`,
+          'tasks'
+        ),
+      }));
+      showToast('Task added');
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const updateTask = useCallback(
+    (id: string, patch: Partial<SharedTask>) => {
+      commitState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      }));
+    },
+    [commitState]
+  );
+
+  const deleteTask = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== id),
+      }));
+      showToast('Task removed');
+    },
+    [commitState, showToast]
+  );
+
+  // Calendar mutations
+  const addEvent = useCallback(
+    (event: Omit<SharedEvent, 'id'>) => {
+      const id = `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      commitState((prev) => ({
+        ...prev,
+        events: [...prev.events, { ...event, id }].sort((a, b) => a.date.localeCompare(b.date)),
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${emoji} ${activePartner} planned “${event.title}”`,
+          `${event.date} · ${event.time}`,
+          'calendar'
+        ),
+      }));
+      showToast('Event added to shared calendar');
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const updateEvent = useCallback(
+    (id: string, patch: Partial<SharedEvent>) => {
+      commitState((prev) => ({
+        ...prev,
+        events: prev.events.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      }));
+    },
+    [commitState]
+  );
+
+  const deleteEvent = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        events: prev.events.filter((e) => e.id !== id),
+      }));
+      showToast('Event deleted');
+    },
+    [commitState, showToast]
+  );
+
+  // Money mutations
+  const addGoal = useCallback(
+    (goal: Omit<SavingsGoal, 'id'>) => {
+      const id = `g_${Date.now().toString(36)}`;
+      commitState((prev) => ({ ...prev, goals: [...prev.goals, { ...goal, id }] }));
+      showToast('Savings goal added');
+    },
+    [commitState, showToast]
+  );
+
+  const contributeGoal = useCallback(
+    (id: string, amount: number) => {
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      commitState((prev) => {
+        const goal = prev.goals.find((g) => g.id === id);
+        return {
+          ...prev,
+          goals: prev.goals.map((g) =>
+            g.id === id ? { ...g, savedAmount: Math.round((g.savedAmount + amount) * 100) / 100 } : g
+          ),
+          activities: goal
+            ? pushActivity(
+                prev,
+                activePartner,
+                `${emoji} ${activePartner} added $${amount} to “${goal.title}”`,
+                'Closer to your shared goal.',
+                'money'
+              )
+            : prev.activities,
+        };
+      });
+      showToast(`Added $${amount} to goal`);
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const deleteGoal = useCallback(
+    (id: string) => {
+      commitState((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
+      showToast('Goal removed');
+    },
+    [commitState, showToast]
+  );
+
+  const addExpense = useCallback(
+    (expense: Omit<SharedExpense, 'id'>) => {
+      const id = `ex_${Date.now().toString(36)}`;
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      commitState((prev) => ({
+        ...prev,
+        expenses: [{ ...expense, id }, ...prev.expenses],
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${emoji} ${activePartner} logged $${expense.amount.toFixed(2)} for ${expense.title}`,
+          `${expense.category} · paid by ${expense.paidBy}`,
+          'money'
+        ),
+      }));
+      showToast('Expense logged');
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const deleteExpense = useCallback(
+    (id: string) => {
+      commitState((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
+      showToast('Expense removed');
+    },
+    [commitState, showToast]
+  );
+
+  const settleAllExpenses = useCallback(() => {
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    commitState((prev) => ({
+      ...prev,
+      expenses: prev.expenses.map((e) => ({ ...e, settled: true })),
+      activities: pushActivity(
+        prev,
+        activePartner,
+        `${emoji} ${activePartner} marked shared balances settled`,
+        'All even again.',
+        'money'
+      ),
+    }));
+    showToast('Balances marked settled');
+  }, [activePartner, commitState, showToast]);
+
+  // Study controls
+  const startPauseStudy = useCallback(() => {
+    setStudyRunning((r) => !r);
+  }, []);
+
+  const resetStudy = useCallback(() => {
+    setStudyRunning(false);
+    setStudySecondsLeft(studyTotalSeconds);
+  }, [studyTotalSeconds]);
+
+  const selectStudyPreset = useCallback((mode: 'pomodoro' | 'deep' | 'custom', focusMins: number) => {
+    const safeMins = Math.max(1, Math.min(180, Math.round(focusMins)));
+    setStudyRunning(false);
+    setStudyMode(mode);
+    setStudyPhase('focus');
+    setStudyTotalSeconds(safeMins * 60);
+    setStudySecondsLeft(safeMins * 60);
+  }, []);
+
+  const logStudySession = useCallback(
+    (session: Omit<StudySessionLog, 'id' | 'completedAt'>) => {
+      commitState((prev) => ({
+        ...prev,
+        studySessions: [
+          { ...session, id: `ss_${Date.now().toString(36)}`, completedAt: Date.now() },
+          ...prev.studySessions,
+        ],
+      }));
+      showToast(`Logged ${session.minutes}m focus session`);
+    },
+    [commitState, showToast]
+  );
+
+  // Memories mutations
+  const addMemory = useCallback(
+    (memory: Omit<SharedMemory, 'id' | 'createdAt' | 'paletteSeed'>) => {
+      const id = `mem_${Date.now().toString(36)}`;
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      commitState((prev) => ({
+        ...prev,
+        memories: [
+          { ...memory, id, createdAt: Date.now(), paletteSeed: prev.memories.length % 4 },
+          ...prev.memories,
+        ],
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${emoji} ${activePartner} added a new memory`,
+          `“${memory.title}” · just now`,
+          'memories'
+        ),
+      }));
+      showToast('Memory saved');
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const toggleFavoriteMemory = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        memories: prev.memories.map((m) => (m.id === id ? { ...m, favorite: !m.favorite } : m)),
+      }));
+    },
+    [commitState]
+  );
+
+  const deleteMemory = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        memories: prev.memories.filter((m) => m.id !== id),
+      }));
+      showToast('Memory deleted');
+    },
+    [commitState, showToast]
+  );
+
+  // Chat update
+  const updateChat = useCallback(
+    (updater: (prev: ChatStoreState) => ChatStoreState) => {
+      commitState((prev) => ({ ...prev, chat: updater(prev.chat) }));
+    },
+    [commitState]
+  );
+
+  // Scratchpad mutations
+  const updateScratchpad = useCallback(
+    (content: string) => {
+      const normalized = normalizeScratchpadText(content);
+      commitState((prev) => ({
+        ...prev,
+        scratchpad: {
+          content: normalized,
+          updatedBy: activePartner,
+          updatedAt: Date.now(),
+        },
+      }));
+    },
+    [activePartner, commitState]
+  );
+
+  const clearScratchpad = useCallback(() => {
+    commitState((prev) => ({
+      ...prev,
+      scratchpad: {
+        content: '',
+        updatedBy: activePartner,
+        updatedAt: Date.now(),
+      },
+    }));
+    showToast('Scratchpad cleared');
+  }, [activePartner, commitState, showToast]);
+
+  // Health & Care mutations
+  const updateHealth = useCallback(
+    (
+      updater: (prev: SharedHealthState) => SharedHealthState,
+      activity?: { headline: string; detail: string }
+    ) => {
+      commitState((prev) => ({
+        ...prev,
+        health: updater(prev.health),
+        activities: activity
+          ? pushActivity(prev, activePartner, activity.headline, activity.detail, 'health')
+          : prev.activities,
+      }));
+    },
+    [activePartner, commitState]
+  );
+
+  const setAnniversaryDate = useCallback(
+    (isoDate: string) => {
+      commitState((prev) => ({ ...prev, anniversaryDate: isoDate }));
+      showToast('Anniversary date updated');
+    },
+    [commitState, showToast]
+  );
+
+  const exportBackupJson = useCallback(() => JSON.stringify(state, null, 2), [state]);
+
+  const importBackupJson = useCallback(
+    (jsonStr: string) => {
+      try {
+        const parsed = JSON.parse(jsonStr) as Partial<SharedSpaceState>;
+        if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.events)) return false;
+        const seed = createSeedState();
+        const merged: SharedSpaceState = {
+          anniversaryDate: parsed.anniversaryDate || seed.anniversaryDate,
+          tasks: parsed.tasks,
+          events: parsed.events,
+          goals: Array.isArray(parsed.goals) ? parsed.goals : seed.goals,
+          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : seed.expenses,
+          studySessions: Array.isArray(parsed.studySessions) ? parsed.studySessions : seed.studySessions,
+          memories: Array.isArray(parsed.memories) ? parsed.memories : seed.memories,
+          activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
+          chat: parsed.chat && Array.isArray(parsed.chat.us) ? parsed.chat : seed.chat,
+          scratchpad:
+            parsed.scratchpad && typeof parsed.scratchpad.content === 'string'
+              ? {
+                  content: normalizeScratchpadText(parsed.scratchpad.content),
+                  updatedBy: parsed.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
+                  updatedAt:
+                    typeof parsed.scratchpad.updatedAt === 'number'
+                      ? parsed.scratchpad.updatedAt
+                      : Date.now(),
+                }
+              : seed.scratchpad,
+          health: mergeHealthState(parsed.health, seed.health),
+        };
+        setState(merged);
+        persistState(merged);
+        showToast('Backup restored');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [persistState, showToast]
+  );
+
+  const resetDemoData = useCallback(() => {
+    const fresh = createSeedState();
+    setState(fresh);
+    persistState(fresh);
+    showToast('Workspace reset to starter data');
+  }, [persistState, showToast]);
+
+  const openPlanner = useCallback((ctx = 'general') => {
+    setPlannerContext(ctx);
+    setPlannerOpen(true);
+  }, []);
+
+  const closePlanner = useCallback(() => setPlannerOpen(false), []);
+
+  return (
+    <SpaceContext.Provider
+      value={{
+        theme,
+        activePartner,
+        peerPartner,
+        setThemeMode,
+        view,
+        setView,
+        roomSubTab,
+        setRoomSubTab,
+        openRooms,
+        state,
+        toggleTask,
+        addTask,
+        updateTask,
+        deleteTask,
+        addEvent,
+        updateEvent,
+        deleteEvent,
+        addGoal,
+        contributeGoal,
+        deleteGoal,
+        addExpense,
+        deleteExpense,
+        settleAllExpenses,
+        studySecondsLeft,
+        studyTotalSeconds,
+        studyRunning,
+        studyMode,
+        studyPhase,
+        studyLabel,
+        setStudyLabel,
+        startPauseStudy,
+        resetStudy,
+        selectStudyPreset,
+        logStudySession,
+        addMemory,
+        toggleFavoriteMemory,
+        deleteMemory,
+        updateChat,
+        updateScratchpad,
+        clearScratchpad,
+        updateHealth,
+        setAnniversaryDate,
+        exportBackupJson,
+        importBackupJson,
+        resetDemoData,
+        toastMessage,
+        showToast,
+        searchOpen,
+        setSearchOpen,
+        plannerOpen,
+        plannerContext,
+        openPlanner,
+        closePlanner,
+        settingsOpen,
+        setSettingsOpen,
+      }}
+    >
+      {children}
+    </SpaceContext.Provider>
+  );
+}
+
+export function useSpace(): SpaceContextValue {
+  const ctx = useContext(SpaceContext);
+  if (!ctx) throw new Error('useSpace must be used inside SpaceProvider');
+  return ctx;
+}

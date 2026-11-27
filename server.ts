@@ -1,0 +1,1551 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  applyAuthoritativeCommand,
+  createInitialPlayback,
+  extractYouTubeVideoId,
+  generateJoinCode,
+  isValidYouTubeVideoId,
+  parseIsoDurationToSeconds,
+  type AuthoritativeMusicRoom,
+  type MusicCommand,
+  type MusicSource,
+} from './src/utils/musicSyncLogic.ts';
+
+// -----------------------------------------------------------------------------
+// Config & Firebase Project Verification (No IAM required; uses Google X.509)
+// -----------------------------------------------------------------------------
+const firebaseConfigPath = path.resolve('firebase-applet-config.json');
+const firebaseConfig = fs.existsSync(firebaseConfigPath)
+  ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'))
+  : { projectId: '' };
+
+const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId || '';
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+interface VerifiedUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  emailVerified: boolean;
+  isGuest?: boolean;
+}
+
+const GUEST_TOKEN_SECRET =
+  process.env.GUEST_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const GUEST_SESSION_TTL_SEC = 24 * 60 * 60;
+
+function encodeBase64Url(input: Buffer | string): string {
+  const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input;
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function createGuestSessionToken(rawDisplayName?: string): { token: string; user: VerifiedUser } {
+  const cleanedName = (typeof rawDisplayName === 'string' ? rawDisplayName : '')
+    .replace(/[\r\n\t]/g, ' ')
+    .trim()
+    .slice(0, 40) || 'Guest';
+  const uid = `guest_${crypto.randomBytes(8).toString('hex')}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    uid,
+    displayName: cleanedName,
+    iat: nowSec,
+    exp: nowSec + GUEST_SESSION_TTL_SEC,
+  };
+  const payloadB64 = encodeBase64Url(JSON.stringify(payload));
+  const sig = crypto
+    .createHmac('sha256', GUEST_TOKEN_SECRET)
+    .update(`guest.${payloadB64}`)
+    .digest();
+  const token = `guest.${payloadB64}.${encodeBase64Url(sig)}`;
+  return {
+    token,
+    user: {
+      uid,
+      email: '',
+      displayName: cleanedName,
+      photoURL: '',
+      emailVerified: false,
+      isGuest: true,
+    },
+  };
+}
+
+export function verifyGuestSessionToken(token: string): VerifiedUser {
+  if (!token || typeof token !== 'string' || !token.startsWith('guest.')) {
+    throw new Error('Invalid guest session token');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'guest') {
+    throw new Error('Malformed guest session token');
+  }
+  const [, payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', GUEST_TOKEN_SECRET)
+    .update(`guest.${payloadB64}`)
+    .digest();
+  const providedSig = decodeBase64Url(sigB64);
+  if (
+    providedSig.length !== expectedSig.length ||
+    !crypto.timingSafeEqual(providedSig, expectedSig)
+  ) {
+    throw new Error('Invalid guest session signature');
+  }
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8')) as {
+    uid?: string;
+    displayName?: string;
+    exp?: number;
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.uid || !/^guest_[a-f0-9]{16}$/.test(payload.uid)) {
+    throw new Error('Invalid guest identity');
+  }
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Guest session expired');
+  }
+  const displayName =
+    typeof payload.displayName === 'string' && payload.displayName.trim()
+      ? payload.displayName.trim().slice(0, 40)
+      : 'Guest';
+  return {
+    uid: payload.uid,
+    email: '',
+    displayName,
+    photoURL: '',
+    emailVerified: false,
+    isGuest: true,
+  };
+}
+
+export async function verifyAuthToken(token: string): Promise<VerifiedUser> {
+  if (!token || typeof token !== 'string') {
+    throw new Error('Missing authentication token');
+  }
+  if (token.startsWith('guest.')) {
+    return verifyGuestSessionToken(token);
+  }
+  return verifyFirebaseIdToken(token);
+}
+
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  const resp = await fetch(GOOGLE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Google public keys (${resp.status})`);
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedCerts = (await resp.json()) as Record<string, string>;
+  certsExpiresAt = now + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+function decodeBase64Url(input: string): Buffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + pad, 'base64');
+}
+
+export async function verifyFirebaseIdToken(token: string): Promise<VerifiedUser> {
+  if (!token || typeof token !== 'string') {
+    throw new Error('Missing authentication token');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed authentication token');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+    picture?: string;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported token algorithm');
+  }
+  if (!FIREBASE_PROJECT_ID) {
+    throw new Error('Firebase project configuration missing');
+  }
+
+  const certs = await getGooglePublicCerts();
+  const cert = certs[header.kid];
+  if (!cert) {
+    throw new Error('Unknown signing key');
+  }
+
+  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+  const signature = decodeBase64Url(sigB64);
+  const verified = crypto.verify('RSA-SHA256', signingInput, cert, signature);
+  if (!verified) {
+    throw new Error('Invalid token signature');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (payload.aud !== FIREBASE_PROJECT_ID || payload.iss !== expectedIss) {
+    throw new Error('Token project mismatch');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    throw new Error('Invalid token subject');
+  }
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Authentication token expired');
+  }
+  if (!payload.iat || payload.iat > nowSec + 300) {
+    throw new Error('Invalid token issue time');
+  }
+  if (payload.email_verified !== true) {
+    throw new Error('Verified Google account required');
+  }
+
+  return {
+    uid: payload.sub,
+    email: payload.email || '',
+    displayName: (payload.name || payload.email?.split('@')[0] || 'Member').slice(0, 80),
+    photoURL: typeof payload.picture === 'string' && payload.picture.startsWith('https://') ? payload.picture.slice(0, 500) : '',
+    emailVerified: true,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Authoritative Music Room Sync Hub (File-Backed Persistence + Firestore Sync)
+// -----------------------------------------------------------------------------
+const roomsById = new Map<string, AuthoritativeMusicRoom>();
+const roomIdByJoinCode = new Map<string, string>();
+const ROOMS_PERSIST_DIR = path.resolve('.music-rooms-data');
+const ROOMS_PERSIST_FILE = path.join(ROOMS_PERSIST_DIR, 'rooms.json');
+const SHOULD_PERSIST_ROOMS = process.env.NODE_ENV !== 'test' && !process.argv.some((a) => a.includes('.test.'));
+
+function loadPersistedRoomsFromDisk() {
+  if (!SHOULD_PERSIST_ROOMS) return;
+  try {
+    if (!fs.existsSync(ROOMS_PERSIST_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(ROOMS_PERSIST_FILE, 'utf8')) as AuthoritativeMusicRoom[];
+    if (!Array.isArray(raw)) return;
+    for (const room of raw) {
+      if (!room?.roomId || !room?.joinCode) continue;
+      // Mark all stored presence entries offline on cold boot until clients reconnect
+      const members: AuthoritativeMusicRoom['members'] = {};
+      for (const [uid, m] of Object.entries(room.members || {})) {
+        members[uid] = { ...m, status: 'offline' };
+      }
+      const hydrated: AuthoritativeMusicRoom = { ...room, members };
+      roomsById.set(hydrated.roomId, hydrated);
+      roomIdByJoinCode.set(hydrated.joinCode, hydrated.roomId);
+    }
+  } catch (err) {
+    console.warn('Could not load persisted music rooms:', err);
+  }
+}
+
+let persistTimer: NodeJS.Timeout | null = null;
+function schedulePersistRoomsToDisk() {
+  if (!SHOULD_PERSIST_ROOMS) return;
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      fs.mkdirSync(ROOMS_PERSIST_DIR, { recursive: true });
+      const tmp = `${ROOMS_PERSIST_FILE}.tmp`;
+      const snapshot = Array.from(roomsById.values());
+      fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
+      fs.renameSync(tmp, ROOMS_PERSIST_FILE);
+    } catch (err) {
+      console.warn('Could not persist music rooms to disk:', err);
+    }
+  }, 150);
+}
+
+loadPersistedRoomsFromDisk();
+
+interface SocketClient {
+  ws: WebSocket;
+  user: VerifiedUser;
+  roomId: string | null;
+  connectedAt: number;
+}
+
+const roomSockets = new Map<string, Set<SocketClient>>();
+
+function sanitizeRoomForClient(room: AuthoritativeMusicRoom) {
+  return {
+    roomId: room.roomId,
+    name: room.name,
+    type: room.type,
+    joinCode: room.joinCode,
+    ownerId: room.ownerId,
+    memberIds: room.memberIds,
+    playback: room.playback,
+    queue: [...room.queue].sort((a, b) => a.order - b.order),
+    members: Object.values(room.members),
+    createdAt: room.createdAt,
+    updatedAt: room.updatedAt,
+  };
+}
+
+function broadcastRoomState(roomId: string, eventType: 'ROOM_STATE' | 'MEMBER_PRESENCE' = 'ROOM_STATE') {
+  const room = roomsById.get(roomId);
+  const clients = roomSockets.get(roomId);
+  if (!room || !clients) return;
+
+  const payload = JSON.stringify({
+    type: eventType,
+    serverNow: Date.now(),
+    room: sanitizeRoomForClient(room),
+  });
+
+  for (const client of clients) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(payload);
+    }
+  }
+}
+
+function ensureMemberInRoomPresence(room: AuthoritativeMusicRoom, user: VerifiedUser, online: boolean) {
+  const now = Date.now();
+  const prev = room.members[user.uid];
+  room.members[user.uid] = {
+    uid: user.uid,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+    status: online ? 'online' : 'offline',
+    joinedAt: prev?.joinedAt ?? now,
+    lastSeenAt: now,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// YouTube Data API v3 Search Proxy & TTL Cache
+// -----------------------------------------------------------------------------
+export interface YouTubeSearchItem {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnail: string;
+  durationSec: number;
+  source: MusicSource;
+  embeddable: boolean;
+  publishedAt?: string;
+}
+
+interface CacheEntry {
+  expiresAt: number;
+  items: YouTubeSearchItem[];
+  sourceNote: string;
+}
+
+const youtubeSearchCache = new Map<string, CacheEntry>();
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function getCachedSearch(key: string): CacheEntry | null {
+  const hit = youtubeSearchCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    youtubeSearchCache.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function setCachedSearch(key: string, items: YouTubeSearchItem[], sourceNote: string) {
+  if (youtubeSearchCache.size > 200) {
+    const oldestKey = youtubeSearchCache.keys().next().value;
+    if (oldestKey) youtubeSearchCache.delete(oldestKey);
+  }
+  youtubeSearchCache.set(key, {
+    expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+    items,
+    sourceNote,
+  });
+}
+
+async function resolveVideoViaOEmbed(videoId: string, source: MusicSource): Promise<YouTubeSearchItem | null> {
+  if (!isValidYouTubeVideoId(videoId)) return null;
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`;
+  const resp = await fetch(oembedUrl);
+  if (!resp.ok) {
+    return null;
+  }
+  const data = (await resp.json()) as {
+    title?: string;
+    author_name?: string;
+    thumbnail_url?: string;
+  };
+  return {
+    videoId,
+    title: (data.title || 'YouTube Video').slice(0, 200),
+    channelTitle: (data.author_name || 'YouTube').slice(0, 120),
+    thumbnail:
+      typeof data.thumbnail_url === 'string' && data.thumbnail_url.startsWith('https://')
+        ? data.thumbnail_url
+        : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    durationSec: 0,
+    source,
+    embeddable: true,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Express Application & Middleware
+// -----------------------------------------------------------------------------
+interface AuthenticatedRequest extends Request {
+  user?: VerifiedUser;
+}
+
+async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required. Sign in with Google or continue as a guest.' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  try {
+    req.user = await verifyAuthToken(token);
+    next();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Invalid authentication token';
+    res.status(401).json({ error: message });
+  }
+}
+
+export function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '256kb' }));
+
+  // Health & Clock Sync
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      serverNow: Date.now(),
+      youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
+      geminiApiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      firebaseProjectId: FIREBASE_PROJECT_ID || null,
+    });
+  });
+
+  app.get('/api/time', (_req, res) => {
+    res.json({ serverNow: Date.now() });
+  });
+
+  // Guest session issuance (server-signed HMAC token, stored only in client memory)
+  app.post('/api/auth/guest', (req: Request, res: Response) => {
+    const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+    const session = createGuestSessionToken(rawName);
+    res.status(201).json({
+      token: session.token,
+      user: {
+        uid: session.user.uid,
+        displayName: session.user.displayName,
+        email: null,
+        photoURL: null,
+        isGuest: true,
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // YouTube Data API v3 Search Proxy (Server-side key, cached, policy compliant)
+  // ---------------------------------------------------------------------------
+  app.get('/api/youtube/search', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const rawSource = typeof req.query.source === 'string' ? req.query.source : 'all';
+    const sourceFilter: 'all' | 'youtube' | 'youtube-music' =
+      rawSource === 'youtube' || rawSource === 'youtube-music' ? rawSource : 'all';
+
+    if (!rawQuery || rawQuery.length > 140) {
+      res.status(400).json({ error: 'Please provide a search query between 1 and 140 characters.' });
+      return;
+    }
+
+    // If the user pasted a direct YouTube or YouTube Music URL / Video ID, resolve directly
+    const directId = extractYouTubeVideoId(rawQuery);
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+
+    if (directId && !apiKey) {
+      try {
+        const item = await resolveVideoViaOEmbed(
+          directId,
+          rawQuery.includes('music.youtube.com') ? 'youtube-music' : 'youtube'
+        );
+        if (!item) {
+          res.status(404).json({
+            code: 'VIDEO_UNAVAILABLE',
+            error: 'This video is unavailable, private, or cannot be embedded.',
+          });
+          return;
+        }
+        res.json({
+          items: [item],
+          cached: false,
+          sourceNote: 'Resolved directly via official YouTube oEmbed · Played through official YouTube IFrame Player.',
+        });
+        return;
+      } catch {
+        res.status(502).json({ error: 'Could not verify this YouTube URL right now.' });
+        return;
+      }
+    }
+
+    if (!apiKey) {
+      res.status(503).json({
+        code: 'YOUTUBE_API_KEY_MISSING',
+        error:
+          'YouTube Data API v3 search requires YOUTUBE_API_KEY in server secrets. You can still paste any YouTube or YouTube Music URL directly into the search bar to queue and play together.',
+      });
+      return;
+    }
+
+    const cacheKey = `${sourceFilter}::${rawQuery.toLowerCase()}`;
+    const cached = getCachedSearch(cacheKey);
+    if (cached) {
+      res.json({ items: cached.items, cached: true, sourceNote: cached.sourceNote });
+      return;
+    }
+
+    try {
+      const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
+      searchUrl.searchParams.set('part', 'snippet');
+      searchUrl.searchParams.set('type', 'video');
+      searchUrl.searchParams.set('videoEmbeddable', 'true');
+      searchUrl.searchParams.set('maxResults', '12');
+      searchUrl.searchParams.set('safeSearch', 'moderate');
+      searchUrl.searchParams.set('key', apiKey);
+
+      if (sourceFilter === 'youtube-music') {
+        searchUrl.searchParams.set('videoCategoryId', '10');
+        searchUrl.searchParams.set('q', `${rawQuery} official audio`);
+      } else if (sourceFilter === 'youtube') {
+        searchUrl.searchParams.set('videoCategoryId', '10');
+        searchUrl.searchParams.set('q', rawQuery);
+      } else {
+        searchUrl.searchParams.set('q', rawQuery);
+      }
+
+      const searchResp = await fetch(searchUrl.toString());
+      if (!searchResp.ok) {
+        const errBody = await searchResp.text();
+        if (searchResp.status === 403 && errBody.includes('quotaExceeded')) {
+          res.status(429).json({
+            code: 'QUOTA_EXCEEDED',
+            error: 'YouTube Data API daily quota has been reached. Try again later or paste a direct YouTube link.',
+          });
+          return;
+        }
+        res.status(searchResp.status >= 400 && searchResp.status < 500 ? searchResp.status : 502).json({
+          code: 'YOUTUBE_API_ERROR',
+          error: 'YouTube search returned an error. Verify YOUTUBE_API_KEY permissions for YouTube Data API v3.',
+        });
+        return;
+      }
+
+      const searchData = (await searchResp.json()) as {
+        items?: Array<{
+          id?: { videoId?: string };
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            publishedAt?: string;
+            thumbnails?: { medium?: { url?: string }; high?: { url?: string }; default?: { url?: string } };
+          };
+        }>;
+      };
+
+      const videoIds = (searchData.items || [])
+        .map((it) => it.id?.videoId)
+        .filter((id): id is string => Boolean(id && isValidYouTubeVideoId(id)));
+
+      if (videoIds.length === 0) {
+        const note = 'Official YouTube Data API v3 search returned no embeddable videos for this query.';
+        setCachedSearch(cacheKey, [], note);
+        res.json({ items: [], cached: false, sourceNote: note });
+        return;
+      }
+
+      const detailsUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+      detailsUrl.searchParams.set('part', 'contentDetails,status,snippet');
+      detailsUrl.searchParams.set('id', videoIds.join(','));
+      detailsUrl.searchParams.set('key', apiKey);
+
+      const detailsResp = await fetch(detailsUrl.toString());
+      const detailsMap = new Map<
+        string,
+        { durationSec: number; embeddable: boolean; title?: string; channelTitle?: string; thumb?: string }
+      >();
+
+      if (detailsResp.ok) {
+        const detailsData = (await detailsResp.json()) as {
+          items?: Array<{
+            id?: string;
+            contentDetails?: { duration?: string };
+            status?: { embeddable?: boolean; privacyStatus?: string };
+            snippet?: {
+              title?: string;
+              channelTitle?: string;
+              thumbnails?: { high?: { url?: string }; medium?: { url?: string } };
+            };
+          }>;
+        };
+        for (const v of detailsData.items || []) {
+          if (!v.id) continue;
+          const embeddable = v.status?.embeddable !== false && v.status?.privacyStatus !== 'private';
+          detailsMap.set(v.id, {
+            durationSec: parseIsoDurationToSeconds(v.contentDetails?.duration),
+            embeddable,
+            title: v.snippet?.title,
+            channelTitle: v.snippet?.channelTitle,
+            thumb: v.snippet?.thumbnails?.medium?.url || v.snippet?.thumbnails?.high?.url,
+          });
+        }
+      }
+
+      const mapped: YouTubeSearchItem[] = [];
+      for (const raw of searchData.items || []) {
+        const vid = raw.id?.videoId;
+        if (!vid || !isValidYouTubeVideoId(vid)) continue;
+        const det = detailsMap.get(vid);
+        if (det && !det.embeddable) continue;
+        const title = (det?.title || raw.snippet?.title || 'Untitled').slice(0, 200);
+        const channelTitle = (det?.channelTitle || raw.snippet?.channelTitle || 'YouTube').slice(0, 120);
+        const thumbnail =
+          det?.thumb ||
+          raw.snippet?.thumbnails?.medium?.url ||
+          raw.snippet?.thumbnails?.high?.url ||
+          `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+        const resolvedSource: MusicSource =
+          sourceFilter === 'youtube-music' || channelTitle.endsWith(' - Topic')
+            ? 'youtube-music'
+            : 'youtube';
+
+        mapped.push({
+          videoId: vid,
+          title,
+          channelTitle,
+          thumbnail,
+          durationSec: det?.durationSec ?? 0,
+          source: resolvedSource,
+          embeddable: det ? det.embeddable : true,
+          publishedAt: raw.snippet?.publishedAt,
+        });
+      }
+
+      const sourceNote =
+        sourceFilter === 'youtube-music'
+          ? 'Music-focused results via official YouTube Data API v3 · Played via official YouTube IFrame embed.'
+          : 'Official YouTube Data API v3 search · Embeddable videos only.';
+
+      setCachedSearch(cacheKey, mapped, sourceNote);
+      res.json({ items: mapped, cached: false, sourceNote });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Search request failed';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Direct URL / Video ID resolver (works with or without YOUTUBE_API_KEY via official oEmbed)
+  app.get('/api/youtube/resolve', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const input = typeof req.query.input === 'string' ? req.query.input.trim() : '';
+    const videoId = extractYouTubeVideoId(input);
+    if (!videoId) {
+      res.status(400).json({ error: 'Enter a valid YouTube or YouTube Music URL or 11-character video ID.' });
+      return;
+    }
+
+    const source: MusicSource = input.includes('music.youtube.com') ? 'youtube-music' : 'youtube';
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+
+    try {
+      if (apiKey) {
+        const detailsUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+        detailsUrl.searchParams.set('part', 'snippet,contentDetails,status');
+        detailsUrl.searchParams.set('id', videoId);
+        detailsUrl.searchParams.set('key', apiKey);
+        const resp = await fetch(detailsUrl.toString());
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            items?: Array<{
+              snippet?: { title?: string; channelTitle?: string; thumbnails?: { medium?: { url?: string }; high?: { url?: string } } };
+              contentDetails?: { duration?: string };
+              status?: { embeddable?: boolean; privacyStatus?: string };
+            }>;
+          };
+          const v = data.items?.[0];
+          if (!v) {
+            res.status(404).json({ code: 'VIDEO_UNAVAILABLE', error: 'Video not found or unavailable.' });
+            return;
+          }
+          if (v.status?.embeddable === false || v.status?.privacyStatus === 'private') {
+            res.status(422).json({
+              code: 'EMBED_RESTRICTED',
+              error: 'The uploader disabled embedding for this video on external sites.',
+            });
+            return;
+          }
+          res.json({
+            item: {
+              videoId,
+              title: (v.snippet?.title || 'YouTube Video').slice(0, 200),
+              channelTitle: (v.snippet?.channelTitle || 'YouTube').slice(0, 120),
+              thumbnail:
+                v.snippet?.thumbnails?.medium?.url ||
+                v.snippet?.thumbnails?.high?.url ||
+                `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+              durationSec: parseIsoDurationToSeconds(v.contentDetails?.duration),
+              source,
+              embeddable: true,
+            },
+          });
+          return;
+        }
+      }
+
+      const oembedItem = await resolveVideoViaOEmbed(videoId, source);
+      if (!oembedItem) {
+        res.status(422).json({
+          code: 'EMBED_RESTRICTED',
+          error: 'Video is unavailable, private, or cannot be embedded.',
+        });
+        return;
+      }
+      res.json({ item: oembedItem });
+    } catch {
+      res.status(502).json({ error: 'Unable to verify video metadata right now.' });
+    }
+  });
+
+  // Server-side YouTube Data API v3 Music Home Feed (works for Guest & Google users alike)
+  const HOME_MOOD_QUERIES: Record<string, string> = {
+    Chill: 'chill relaxing music official audio',
+    Acoustic: 'acoustic guitar songs official audio',
+    'Lo-fi': 'lofi chill beats study music',
+    Pop: 'pop hits official music video',
+    Arabic: 'arabic chill acoustic music official',
+    Indie: 'indie soft pop official audio',
+    Focus: 'instrumental focus study music',
+  };
+
+  app.get('/api/youtube/home', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const rawMood = typeof req.query.mood === 'string' ? req.query.mood.trim() : 'All';
+    const mood = rawMood === 'All' || Object.prototype.hasOwnProperty.call(HOME_MOOD_QUERIES, rawMood)
+      ? rawMood
+      : 'All';
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+    if (!apiKey) {
+      res.status(503).json({
+        code: 'YOUTUBE_API_KEY_MISSING',
+        error: 'YouTube Data API v3 key is not configured on the server yet.',
+      });
+      return;
+    }
+
+    const cacheKey = `home::${mood.toLowerCase()}`;
+    const hit = getCachedSearch(cacheKey);
+    if (hit) {
+      res.json({ items: hit.items, cached: true, sourceNote: hit.sourceNote });
+      return;
+    }
+
+    try {
+      if (mood === 'All') {
+        const popUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+        popUrl.searchParams.set('part', 'snippet,contentDetails,status');
+        popUrl.searchParams.set('chart', 'mostPopular');
+        popUrl.searchParams.set('videoCategoryId', '10');
+        popUrl.searchParams.set('maxResults', '16');
+        popUrl.searchParams.set('key', apiKey);
+
+        const popResp = await fetch(popUrl.toString());
+        if (popResp.ok) {
+          const popData = (await popResp.json()) as {
+            items?: Array<{
+              id?: string;
+              snippet?: {
+                title?: string;
+                channelTitle?: string;
+                thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+                publishedAt?: string;
+              };
+              contentDetails?: { duration?: string };
+              status?: { embeddable?: boolean; privacyStatus?: string };
+            }>;
+          };
+          const mapped: YouTubeSearchItem[] = [];
+          for (const v of popData.items || []) {
+            if (!v.id || !isValidYouTubeVideoId(v.id)) continue;
+            if (v.status?.embeddable === false || v.status?.privacyStatus === 'private') continue;
+            mapped.push({
+              videoId: v.id,
+              title: (v.snippet?.title || 'YouTube Track').slice(0, 200),
+              channelTitle: (v.snippet?.channelTitle || 'YouTube').slice(0, 120),
+              thumbnail:
+                v.snippet?.thumbnails?.medium?.url ||
+                v.snippet?.thumbnails?.high?.url ||
+                `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+              durationSec: parseIsoDurationToSeconds(v.contentDetails?.duration),
+              source: 'youtube-music',
+              embeddable: true,
+              publishedAt: v.snippet?.publishedAt,
+            });
+          }
+          if (mapped.length > 0) {
+            const sourceNote = 'Popular Music via official YouTube Data API v3 · Embeddable tracks only.';
+            setCachedSearch(cacheKey, mapped, sourceNote);
+            res.json({ items: mapped, cached: false, sourceNote });
+            return;
+          }
+        } else if (popResp.status === 403 || popResp.status === 429) {
+          res.status(429).json({
+            code: 'QUOTA_EXCEEDED',
+            error: 'YouTube Data API v3 key quota exceeded or YouTube Data API v3 is not enabled on this key.',
+          });
+          return;
+        }
+      }
+
+      const queryText = HOME_MOOD_QUERIES[mood] || 'popular music official audio';
+      const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
+      searchUrl.searchParams.set('part', 'snippet');
+      searchUrl.searchParams.set('type', 'video');
+      searchUrl.searchParams.set('videoCategoryId', '10');
+      searchUrl.searchParams.set('videoEmbeddable', 'true');
+      searchUrl.searchParams.set('maxResults', '16');
+      searchUrl.searchParams.set('q', queryText);
+      searchUrl.searchParams.set('key', apiKey);
+
+      const sResp = await fetch(searchUrl.toString());
+      if (!sResp.ok) {
+        if (sResp.status === 403 || sResp.status === 429) {
+          res.status(429).json({
+            code: 'QUOTA_EXCEEDED',
+            error: 'YouTube Data API v3 quota reached or API disabled on the configured key.',
+          });
+          return;
+        }
+        res.status(502).json({ error: `YouTube Data API error (${sResp.status}).` });
+        return;
+      }
+
+      const sData = (await sResp.json()) as {
+        items?: Array<{
+          id?: { videoId?: string };
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+            publishedAt?: string;
+          };
+        }>;
+      };
+      const rawItems = (sData.items || []).filter((it) => it.id?.videoId && isValidYouTubeVideoId(it.id.videoId));
+      const ids = rawItems.map((it) => it.id!.videoId!).slice(0, 16);
+
+      const detailsById = new Map<string, { durationSec: number; embeddable: boolean }>();
+      if (ids.length > 0) {
+        const dUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+        dUrl.searchParams.set('part', 'contentDetails,status');
+        dUrl.searchParams.set('id', ids.join(','));
+        dUrl.searchParams.set('key', apiKey);
+        const dResp = await fetch(dUrl.toString());
+        if (dResp.ok) {
+          const dData = (await dResp.json()) as {
+            items?: Array<{
+              id?: string;
+              contentDetails?: { duration?: string };
+              status?: { embeddable?: boolean; privacyStatus?: string };
+            }>;
+          };
+          for (const v of dData.items || []) {
+            if (!v.id) continue;
+            detailsById.set(v.id, {
+              durationSec: parseIsoDurationToSeconds(v.contentDetails?.duration),
+              embeddable: v.status?.embeddable !== false && v.status?.privacyStatus !== 'private',
+            });
+          }
+        }
+      }
+
+      const mapped: YouTubeSearchItem[] = [];
+      for (const raw of rawItems) {
+        const vid = raw.id!.videoId!;
+        const det = detailsById.get(vid);
+        if (det && !det.embeddable) continue;
+        mapped.push({
+          videoId: vid,
+          title: (raw.snippet?.title || 'YouTube Track').slice(0, 200),
+          channelTitle: (raw.snippet?.channelTitle || 'YouTube').slice(0, 120),
+          thumbnail:
+            raw.snippet?.thumbnails?.medium?.url ||
+            raw.snippet?.thumbnails?.high?.url ||
+            `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          durationSec: det?.durationSec ?? 0,
+          source: 'youtube-music',
+          embeddable: true,
+          publishedAt: raw.snippet?.publishedAt,
+        });
+      }
+
+      const sourceNote = `${mood} Mix via official YouTube Data API v3 · Embeddable tracks only.`;
+      setCachedSearch(cacheKey, mapped, sourceNote);
+      res.json({ items: mapped, cached: false, sourceNote });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load Music Home.' });
+    }
+  });
+
+  // Server-side Public YouTube / YouTube Music Playlist Loader (powered by YOUTUBE_API_KEY)
+  app.get('/api/youtube/playlist', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const playlistId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{10,64}$/.test(playlistId)) {
+      res.status(400).json({ error: 'Invalid YouTube playlist ID.' });
+      return;
+    }
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+    if (!apiKey) {
+      res.status(503).json({
+        code: 'YOUTUBE_API_KEY_MISSING',
+        error: 'YouTube Data API v3 key is not configured on the server yet.',
+      });
+      return;
+    }
+
+    try {
+      let playlistMeta: {
+        id: string;
+        title: string;
+        description: string;
+        channelTitle: string;
+        thumbnail: string;
+        itemCount: number;
+      } | null = null;
+
+      if (!pageToken) {
+        const metaUrl = new URL('https://www.googleapis.com/youtube/v3/playlists');
+        metaUrl.searchParams.set('part', 'snippet,contentDetails');
+        metaUrl.searchParams.set('id', playlistId);
+        metaUrl.searchParams.set('key', apiKey);
+        const metaResp = await fetch(metaUrl.toString());
+        if (metaResp.ok) {
+          const metaData = (await metaResp.json()) as {
+            items?: Array<{
+              id?: string;
+              snippet?: {
+                title?: string;
+                description?: string;
+                channelTitle?: string;
+                thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+              };
+              contentDetails?: { itemCount?: number };
+            }>;
+          };
+          const pl = metaData.items?.[0];
+          if (pl) {
+            playlistMeta = {
+              id: playlistId,
+              title: (pl.snippet?.title || 'YouTube Playlist').slice(0, 140),
+              description: (pl.snippet?.description || '').slice(0, 260),
+              channelTitle: (pl.snippet?.channelTitle || 'YouTube').slice(0, 100),
+              thumbnail:
+                pl.snippet?.thumbnails?.medium?.url || pl.snippet?.thumbnails?.high?.url || '',
+              itemCount: Number(pl.contentDetails?.itemCount || 0),
+            };
+          }
+        }
+      }
+
+      const itemsUrl = new URL('https://www.googleapis.com/youtube/v3/playlistItems');
+      itemsUrl.searchParams.set('part', 'snippet,contentDetails');
+      itemsUrl.searchParams.set('playlistId', playlistId);
+      itemsUrl.searchParams.set('maxResults', '25');
+      if (pageToken) itemsUrl.searchParams.set('pageToken', pageToken);
+      itemsUrl.searchParams.set('key', apiKey);
+
+      const itemsResp = await fetch(itemsUrl.toString());
+      if (!itemsResp.ok) {
+        if (itemsResp.status === 404) {
+          res.status(404).json({
+            error: 'Playlist not found or set to private. Make the playlist Public/Unlisted or connect your YouTube Library.',
+          });
+          return;
+        }
+        if (itemsResp.status === 403 || itemsResp.status === 429) {
+          res.status(429).json({
+            code: 'QUOTA_EXCEEDED',
+            error: 'YouTube Data API v3 quota reached or access denied for this playlist.',
+          });
+          return;
+        }
+        res.status(502).json({ error: `Could not load playlist (${itemsResp.status}).` });
+        return;
+      }
+
+      const itemsData = (await itemsResp.json()) as {
+        nextPageToken?: string;
+        items?: Array<{
+          snippet?: {
+            title?: string;
+            videoOwnerChannelTitle?: string;
+            channelTitle?: string;
+            thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+          };
+          contentDetails?: { videoId?: string };
+        }>;
+      };
+
+      const rawList = itemsData.items || [];
+      const validIds = rawList
+        .map((it) => it.contentDetails?.videoId || '')
+        .filter((id) => isValidYouTubeVideoId(id));
+
+      const detailsById = new Map<string, { durationSec: number; embeddable: boolean }>();
+      if (validIds.length > 0) {
+        const vUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+        vUrl.searchParams.set('part', 'contentDetails,status');
+        vUrl.searchParams.set('id', validIds.join(','));
+        vUrl.searchParams.set('key', apiKey);
+        const vResp = await fetch(vUrl.toString());
+        if (vResp.ok) {
+          const vData = (await vResp.json()) as {
+            items?: Array<{
+              id?: string;
+              contentDetails?: { duration?: string };
+              status?: { embeddable?: boolean; privacyStatus?: string };
+            }>;
+          };
+          for (const v of vData.items || []) {
+            if (!v.id) continue;
+            detailsById.set(v.id, {
+              durationSec: parseIsoDurationToSeconds(v.contentDetails?.duration),
+              embeddable: v.status?.embeddable !== false && v.status?.privacyStatus !== 'private',
+            });
+          }
+        }
+      }
+
+      const tracks: YouTubeSearchItem[] = [];
+      let skippedCount = 0;
+      for (const item of rawList) {
+        const vid = item.contentDetails?.videoId || '';
+        const title = item.snippet?.title || '';
+        if (!isValidYouTubeVideoId(vid) || title === 'Deleted video' || title === 'Private video') {
+          skippedCount += 1;
+          continue;
+        }
+        const det = detailsById.get(vid);
+        if (det && !det.embeddable) {
+          skippedCount += 1;
+          continue;
+        }
+        tracks.push({
+          videoId: vid,
+          title: (title || 'YouTube Track').slice(0, 200),
+          channelTitle: (item.snippet?.videoOwnerChannelTitle || item.snippet?.channelTitle || 'YouTube').slice(0, 120),
+          thumbnail:
+            item.snippet?.thumbnails?.medium?.url ||
+            item.snippet?.thumbnails?.high?.url ||
+            `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          durationSec: det?.durationSec ?? 0,
+          source: 'youtube-music',
+          embeddable: true,
+        });
+      }
+
+      res.json({
+        playlist: playlistMeta,
+        items: tracks,
+        nextPageToken: itemsData.nextPageToken || null,
+        skippedCount,
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load playlist right now.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Authenticated Music Room Management REST API
+  // ---------------------------------------------------------------------------
+  app.get('/api/music/rooms', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const myRooms = Array.from(roomsById.values())
+      .filter((room) => room.memberIds.includes(user.uid))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((room) => sanitizeRoomForClient(room));
+    res.json({ serverNow: Date.now(), rooms: myRooms });
+  });
+
+  app.post('/api/music/rooms', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const roomId =
+      typeof req.body?.roomId === 'string' && /^[a-zA-Z0-9_-]{3,128}$/.test(req.body.roomId)
+        ? req.body.roomId
+        : `rm_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const joinCode =
+      typeof req.body?.joinCode === 'string' && /^[A-Z0-9]{6,12}$/.test(req.body.joinCode)
+        ? req.body.joinCode
+        : generateJoinCode(6);
+    const name = rawName ? rawName.slice(0, 80) : 'Shared Music Room';
+    const now = Date.now();
+
+    const room: AuthoritativeMusicRoom = {
+      roomId,
+      name,
+      type: 'music',
+      joinCode,
+      ownerId: user.uid,
+      memberIds: [user.uid],
+      playback: createInitialPlayback(roomId, user.uid, now),
+      queue: [],
+      members: {},
+      processedCommandIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    ensureMemberInRoomPresence(room, user, true);
+    roomsById.set(roomId, room);
+    roomIdByJoinCode.set(joinCode, roomId);
+    schedulePersistRoomsToDisk();
+    res.status(201).json({ serverNow: now, room: sanitizeRoomForClient(room) });
+  });
+
+  app.post('/api/music/rooms/join', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const code = typeof req.body?.joinCode === 'string' ? req.body.joinCode.trim().toUpperCase() : '';
+    const roomIdParam = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+
+    const resolvedId = code ? roomIdByJoinCode.get(code) : roomIdParam;
+    if (!resolvedId) {
+      res.status(404).json({ error: 'Room code not found on live sync server.' });
+      return;
+    }
+    const room = roomsById.get(resolvedId);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+
+    if (!room.memberIds.includes(user.uid)) {
+      if (room.memberIds.length >= 20) {
+        res.status(409).json({ error: 'Room has reached the 20-member limit.' });
+        return;
+      }
+      room.memberIds.push(user.uid);
+    }
+    ensureMemberInRoomPresence(room, user, true);
+    room.updatedAt = Date.now();
+    schedulePersistRoomsToDisk();
+    broadcastRoomState(room.roomId, 'MEMBER_PRESENCE');
+    res.json({ serverNow: Date.now(), room: sanitizeRoomForClient(room) });
+  });
+
+  app.get('/api/music/rooms/:roomId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const room = roomsById.get(req.params.roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Room not active on sync server.' });
+      return;
+    }
+    if (!room.memberIds.includes(user.uid)) {
+      res.status(403).json({ error: 'You are not a member of this room.' });
+      return;
+    }
+    res.json({ serverNow: Date.now(), room: sanitizeRoomForClient(room) });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Server-Side Gemini Deep-Thinking Couple Planner (gemini-4-hydrogen, HIGH)
+  // ---------------------------------------------------------------------------
+  app.post('/api/think', async (req: Request, res: Response) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    const contextSection = typeof req.body?.section === 'string' ? req.body.section.slice(0, 40) : 'general';
+    const spaceSummary = typeof req.body?.summary === 'string' ? req.body.summary.slice(0, 3000) : '';
+
+    if (!query || query.length > 1500) {
+      res.status(400).json({ error: 'Please enter a planning question (1–1500 characters).' });
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured in server secrets.',
+      });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const systemInstruction = [
+        'You are the calm, thoughtful shared-life planner inside Syasya × Yousef’s private space.',
+        'Reason deeply about their schedules, budget, savings goals, long-distance rhythm (Egypt ↔ Malaysia), study focus, and date ideas.',
+        'Keep your answer warm, structured, concise (under 280 words), and practical.',
+        'Return valid JSON matching this shape: { "summary": string, "planSteps": string[], "suggestedTasks": Array<{ "title": string, "assignee": "Syasya" | "Yousef" | "Both", "dueTime": string }>, "suggestedEvent": { "title": string, "time": string, "category": "date" | "bill" | "study" | "plan" } | null }.',
+      ].join(' ');
+
+      const prompt = [
+        `Active section: ${contextSection}`,
+        spaceSummary ? `Current shared space snapshot:\n${spaceSummary}` : '',
+        `Question from Syasya & Yousef:\n${query}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.HIGH,
+          },
+        },
+      });
+
+      const rawText = response.text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'Planner returned an empty response.' });
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(rawText);
+        res.json({ result: parsed, model: 'gemini-4-hydrogen', thinkingLevel: 'HIGH' });
+      } catch {
+        res.json({
+          result: {
+            summary: rawText,
+            planSteps: [],
+            suggestedTasks: [],
+            suggestedEvent: null,
+          },
+          model: 'gemini-4-hydrogen',
+          thinkingLevel: 'HIGH',
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Deep thinking request failed';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  return app;
+}
+
+// -----------------------------------------------------------------------------
+// Attach WebSocket Server (/ws/music) + Vite Dev Middleware / Static Dist
+// -----------------------------------------------------------------------------
+export function attachMusicWebSocketServer(
+  server: http.Server,
+  tokenVerifier: (token: string) => Promise<VerifiedUser> = verifyAuthToken
+) {
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.pathname !== '/ws/music') {
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', async (ws, req) => {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const token = reqUrl.searchParams.get('token') || '';
+
+    let user: VerifiedUser;
+    try {
+      user = await tokenVerifier(token);
+    } catch (err) {
+      ws.send(
+        JSON.stringify({
+          type: 'ERROR',
+          code: 'UNAUTHORIZED',
+          error: err instanceof Error ? err.message : 'Authentication required',
+        })
+      );
+      ws.close(4001, 'Unauthorized');
+      return;
+    }
+
+    const client: SocketClient = {
+      ws,
+      user,
+      roomId: null,
+      connectedAt: Date.now(),
+    };
+
+    ws.send(
+      JSON.stringify({
+        type: 'AUTH_OK',
+        serverNow: Date.now(),
+        user: { uid: user.uid, displayName: user.displayName, photoURL: user.photoURL },
+      })
+    );
+
+    const detachFromCurrentRoom = () => {
+      if (!client.roomId) return;
+      const prevRoomId = client.roomId;
+      client.roomId = null;
+
+      const sockets = roomSockets.get(prevRoomId);
+      if (sockets) {
+        sockets.delete(client);
+        const stillOnline = Array.from(sockets).some((s) => s.user.uid === user.uid);
+        const room = roomsById.get(prevRoomId);
+        if (room && !stillOnline) {
+          ensureMemberInRoomPresence(room, user, false);
+          broadcastRoomState(prevRoomId, 'MEMBER_PRESENCE');
+        }
+        if (sockets.size === 0) {
+          roomSockets.delete(prevRoomId);
+        }
+      }
+    };
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        ws.send(JSON.stringify({ type: 'ERROR', code: 'BAD_JSON', error: 'Invalid JSON frame' }));
+        return;
+      }
+
+      const type = msg.type;
+      if (type === 'PING') {
+        ws.send(
+          JSON.stringify({
+            type: 'PONG',
+            clientSentAt: typeof msg.clientSentAt === 'number' ? msg.clientSentAt : Date.now(),
+            serverNow: Date.now(),
+          })
+        );
+        return;
+      }
+
+      if (type === 'JOIN_ROOM') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId.trim() : '';
+        if (!roomId || !/^[a-zA-Z0-9_-]{3,128}$/.test(roomId)) {
+          ws.send(JSON.stringify({ type: 'ERROR', code: 'INVALID_ROOM', error: 'Invalid roomId' }));
+          return;
+        }
+
+        detachFromCurrentRoom();
+
+        let room = roomsById.get(roomId);
+        // Hydrate server sync room from Firestore room metadata when reconnecting after server restart
+        if (!room && msg.bootstrap && typeof msg.bootstrap === 'object') {
+          const boot = msg.bootstrap as Partial<AuthoritativeMusicRoom>;
+          if (
+            Array.isArray(boot.memberIds) &&
+            boot.memberIds.includes(user.uid) &&
+            typeof boot.ownerId === 'string' &&
+            typeof boot.joinCode === 'string'
+          ) {
+            const now = Date.now();
+            room = {
+              roomId,
+              name: typeof boot.name === 'string' ? boot.name.slice(0, 80) : 'Shared Music Room',
+              type: boot.type === 'study' ? 'study' : 'music',
+              joinCode: boot.joinCode.slice(0, 12),
+              ownerId: boot.ownerId,
+              memberIds: boot.memberIds.slice(0, 20),
+              playback: boot.playback
+                ? { ...boot.playback, roomId }
+                : createInitialPlayback(roomId, boot.ownerId, now),
+              queue: Array.isArray(boot.queue) ? boot.queue.slice(0, 100) : [],
+              members: {},
+              processedCommandIds: [],
+              createdAt: typeof boot.createdAt === 'number' ? boot.createdAt : now,
+              updatedAt: now,
+            };
+            roomsById.set(roomId, room);
+            roomIdByJoinCode.set(room.joinCode, roomId);
+          }
+        }
+
+        if (!room) {
+          ws.send(JSON.stringify({ type: 'ERROR', code: 'ROOM_NOT_FOUND', error: 'Room not found' }));
+          return;
+        }
+
+        // Strict backend room membership enforcement
+        const joinCodeAttempt = typeof msg.joinCode === 'string' ? msg.joinCode.trim().toUpperCase() : '';
+        if (!room.memberIds.includes(user.uid)) {
+          if (joinCodeAttempt && joinCodeAttempt === room.joinCode && room.memberIds.length < 20) {
+            room.memberIds.push(user.uid);
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: 'ERROR',
+                code: 'FORBIDDEN',
+                error: 'Membership required to join this Music Room.',
+              })
+            );
+            return;
+          }
+        }
+
+        client.roomId = roomId;
+        if (!roomSockets.has(roomId)) {
+          roomSockets.set(roomId, new Set());
+        }
+        roomSockets.get(roomId)!.add(client);
+        ensureMemberInRoomPresence(room, user, true);
+
+        // Send authoritative full state immediately to joining client, then broadcast presence to others
+        ws.send(
+          JSON.stringify({
+            type: 'ROOM_SYNC',
+            serverNow: Date.now(),
+            room: sanitizeRoomForClient(room),
+          })
+        );
+        broadcastRoomState(roomId, 'MEMBER_PRESENCE');
+        return;
+      }
+
+      if (type === 'LEAVE_ROOM') {
+        detachFromCurrentRoom();
+        return;
+      }
+
+      if (type === 'COMMAND') {
+        const roomId = typeof msg.roomId === 'string' ? msg.roomId : client.roomId;
+        if (!roomId || client.roomId !== roomId) {
+          ws.send(JSON.stringify({ type: 'ERROR', code: 'NOT_IN_ROOM', error: 'Join the room first.' }));
+          return;
+        }
+        const room = roomsById.get(roomId);
+        if (!room || !room.memberIds.includes(user.uid)) {
+          ws.send(JSON.stringify({ type: 'ERROR', code: 'FORBIDDEN', error: 'Only room members can control playback.' }));
+          return;
+        }
+
+        const command = msg.command as MusicCommand | undefined;
+        if (!command || typeof command !== 'object' || typeof command.type !== 'string' || typeof command.commandId !== 'string') {
+          ws.send(JSON.stringify({ type: 'ERROR', code: 'INVALID_COMMAND', error: 'Malformed playback command.' }));
+          return;
+        }
+
+        const serverNow = Date.now();
+        const result = applyAuthoritativeCommand(
+          room,
+          command,
+          { uid: user.uid, displayName: user.displayName },
+          serverNow
+        );
+
+        if (result.changed) {
+          roomsById.set(roomId, result.room);
+          schedulePersistRoomsToDisk();
+          broadcastRoomState(roomId, 'ROOM_STATE');
+        } else if (result.duplicate) {
+          ws.send(
+            JSON.stringify({
+              type: 'ACK_DUPLICATE',
+              commandId: command.commandId,
+              version: room.playback.version,
+              serverNow,
+            })
+          );
+        } else {
+          ws.send(
+            JSON.stringify({
+              type: 'ERROR',
+              code: 'COMMAND_REJECTED',
+              error: result.reason || 'Command rejected',
+            })
+          );
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      detachFromCurrentRoom();
+    });
+  });
+
+  return wss;
+}
+
+async function startServer() {
+  const app = createApp();
+  const isProd = process.env.NODE_ENV === 'production';
+
+  // Ensure unknown /api/* routes return JSON 404 instead of SPA index.html
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  if (isProd) {
+    const distDir = path.resolve('dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  const server = http.createServer(app);
+  attachMusicWebSocketServer(server);
+
+  const PORT = Number(process.env.PORT) || 3000;
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Syasya × Yousef server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+// Only auto-start when invoked directly (allows importing createApp/attachMusicWebSocketServer in integration tests)
+const isDirectRun =
+  process.argv[1] &&
+  (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'));
+
+if (isDirectRun) {
+  void startServer();
+}

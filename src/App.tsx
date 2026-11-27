@@ -1,0 +1,82 @@
+import React from 'react';
+import { AuthProvider } from './context/AuthContext';
+import { SpaceProvider, useSpace } from './context/SpaceContext';
+import { MusicRoomProvider } from './context/MusicRoomContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Sidebar } from './components/Sidebar';
+import { HomeView } from './components/HomeView';
+import { ChatView } from './components/ChatView';
+import { TasksView } from './components/TasksView';
+import { CalendarView } from './components/CalendarView';
+import { RoomsHubView } from './components/RoomsHubView';
+import { MoneyView } from './components/MoneyView';
+import { MemoriesView } from './components/MemoriesView';
+import { HealthCareView } from './components/HealthCareView';
+import { DeepPlannerModal } from './components/DeepPlannerModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { SettingsModal } from './components/SettingsModal';
+import { PersistentMusicBar } from './components/PersistentMusicBar';
+import { OverlayNotesProvider } from './context/OverlayNotesContext';
+import { OverlayNotesLayer } from './components/OverlayNotesLayer';
+
+function AppShell() {
+  const { view, toastMessage } = useSpace();
+
+  return (
+    <>
+      <div className="space-bg" aria-hidden="true" />
+      <div className="grid grid-cols-1 lg:grid-cols-[250px_1fr] min-h-screen">
+        <Sidebar />
+
+        <main
+          className={
+            view === 'chat'
+              ? 'p-3 sm:p-4 lg:p-[18px] pb-[88px] lg:pb-[92px] min-w-0'
+              : 'px-3.5 pt-5 pb-[96px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[108px] min-w-0'
+          }
+        >
+          {view === 'home' && <HomeView />}
+          {view === 'chat' && <ChatView />}
+          {view === 'tasks' && <TasksView />}
+          {view === 'calendar' && <CalendarView />}
+          {view === 'rooms' && <RoomsHubView />}
+          {view === 'money' && <MoneyView />}
+          {view === 'memories' && <MemoriesView />}
+          {view === 'health' && <HealthCareView />}
+        </main>
+      </div>
+
+      <OverlayNotesLayer />
+      <PersistentMusicBar />
+      <DeepPlannerModal />
+      <GlobalSearchModal />
+      <SettingsModal />
+
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed left-1/2 -translate-x-1/2 bottom-[88px] z-50 px-5 py-3 rounded-full shadow-2xl text-sm font-bold whitespace-nowrap border"
+          style={{ background: 'var(--card)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+        >
+          {toastMessage}
+        </div>
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <SpaceProvider>
+          <MusicRoomProvider>
+            <OverlayNotesProvider>
+              <AppShell />
+            </OverlayNotesProvider>
+          </MusicRoomProvider>
+        </SpaceProvider>
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}

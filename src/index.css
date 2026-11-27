@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@import "./styles/wallpapers.css";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light dark;
+  --side: #fffaf5;
+  --ink: #3b1c28;
+  --mut: #7d5d68;
+  --acc: #b3122f;
+  --soft: #f7cdd6;
+  --hero: #ffe5e8;
+  --card: #fffbf6;
+  --warm: #f8edd2;
+  --line: #eddcd7;
+  --pill: #f7cdd6;
+  --base: #b3122f;
+  --out: #ffd9df;
+  --wall: #fff1ec;
+  --ok: #1f7a4c;
+  --warn: #b45309;
+  --danger: #c62828;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --side: #0f261c;
+  --ink: #eaf4e6;
+  --mut: #a8c2ae;
+  --acc: #c9ebc0;
+  --soft: #2e5940;
+  --hero: #204033;
+  --card: #162e23;
+  --warm: #234235;
+  --line: #2b4a3c;
+  --pill: #284b3a;
+  --base: #245c37;
+  --out: #2f6b4a;
+  --wall: #0f261c;
+  --ok: #6ee7b7;
+  --warn: #fbbf24;
+  --danger: #f87171;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-padding-top: env(safe-area-inset-top, 0px);
+}
+
+body {
+  margin: 0;
+  font-family: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--base);
+  min-height: 100vh;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.space-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--tex-s) 0 0 / 560px;
+}
+
+:root[data-theme="dark"] .space-bg {
+  background: var(--tex-c) center / cover;
+}
+
+.surface-card {
+  background: var(--card);
+  border-radius: 26px;
+  border: 1px solid var(--line);
+}
+
+.surface-hero {
+  background: var(--hero);
+  border-radius: 34px;
+  border: 1px solid var(--line);
+}
+
+.surface-warm {
+  background: var(--warm);
+  border-radius: 26px;
+  border: 1px solid var(--line);
+}
+
+.chat-vanish {
+  --card: #202024;
+  --side: #16161a;
+  --out: #4a3b8f;
+  --ink: #f2f2f2;
+  --mut: #a0a0aa;
+  --wall: #0b0b0e;
+  --line: #2c2c32;
+  --hero: #26262c;
+  --soft: #3a3a44;
+  --acc: #c7b8ff;
+  color: var(--ink);
+}
+
+.chat-wallpaper {
+  background: radial-gradient(var(--line) 1.2px, transparent 1.6px) 0 0 / 24px 24px, var(--wall);
+}
+
+.spoiler-blur {
+  filter: blur(5px);
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.spoiler-blur.revealed {
+  filter: none;
+}
+
+@keyframes recBlink {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.rec-dot {
+  animation: recBlink 1s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}

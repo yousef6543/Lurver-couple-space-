@@ -1,0 +1,12 @@
+{
+  "name": "Syasya × Yousef — Your shared space",
+  "description": "A warm, calm shared space for Syasya & Yousef with live chat, tasks, calendar, money, memories, study room, and a real-time synchronized Music Room.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
