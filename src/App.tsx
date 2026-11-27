@@ -18,6 +18,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { PersistentMusicBar } from './components/PersistentMusicBar';
 import { OverlayNotesProvider } from './context/OverlayNotesContext';
 import { OverlayNotesLayer } from './components/OverlayNotesLayer';
+import { LiveNotificationBanner } from './components/LiveNotificationBanner';
 
 function AppShell() {
   const { view, toastMessage } = useSpace();
@@ -31,8 +32,8 @@ function AppShell() {
         <main
           className={
             view === 'chat'
-              ? 'p-3 sm:p-4 lg:p-[18px] pb-[88px] lg:pb-[92px] min-w-0'
-              : 'px-3.5 pt-5 pb-[96px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[108px] min-w-0'
+              ? 'p-3 sm:p-4 lg:p-[18px] pb-[100px] lg:pb-[104px] min-w-0'
+              : 'px-3.5 pt-4 pb-[112px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[118px] min-w-0'
           }
         >
           {view === 'home' && <HomeView />}
@@ -47,6 +48,7 @@ function AppShell() {
       </div>
 
       <OverlayNotesLayer />
+      <LiveNotificationBanner />
       <PersistentMusicBar />
       <DeepPlannerModal />
       <GlobalSearchModal />
@@ -55,8 +57,8 @@ function AppShell() {
       {toastMessage && (
         <div
           role="status"
-          className="fixed left-1/2 -translate-x-1/2 bottom-[88px] z-50 px-5 py-3 rounded-full shadow-2xl text-sm font-bold whitespace-nowrap border"
-          style={{ background: 'var(--card)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+          className="glass-popover fixed left-1/2 -translate-x-1/2 bottom-[98px] z-50 px-5 py-3 rounded-full text-sm font-bold whitespace-nowrap"
+          style={{ color: 'var(--ink)' }}
         >
           {toastMessage}
         </div>

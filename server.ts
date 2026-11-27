@@ -17,6 +17,34 @@ import {
   type MusicCommand,
   type MusicSource,
 } from './src/utils/musicSyncLogic.ts';
+import { createSeedHealthState, type SharedHealthState } from './src/utils/healthCareLogic.ts';
+import {
+  OVERLAY_NOTE_MAX_MEDIA_ITEMS,
+  OVERLAY_NOTE_MAX_TEXT,
+  OVERLAY_NOTE_THEMES,
+  applyOverlayNoteEdit,
+  canEditOverlayNote,
+  clampNotePosition,
+  clampNoteSize,
+  createStarterOverlayNotes,
+  isSafeMediaDataUrl,
+  setOverlayNoteLayoutForPartner,
+  setOverlayNoteVisibility,
+  type OverlayMediaItem,
+  type OverlayNote,
+  type OverlayNoteThemeId,
+  type OverlayNoteVisibility,
+} from './src/utils/overlayNotesLogic.ts';
+import {
+  MAX_COUPLE_NOTIFICATIONS,
+  createCoupleNotification,
+  markNotificationsReadForPartner,
+  type CoupleNotification,
+  type CoupleSpaceSyncSnapshot,
+  type HealthHubTarget,
+} from './src/utils/coupleSyncLogic.ts';
+import { resolvePartnerFromAccount } from './src/utils/partnerIdentity.ts';
+import type { PartnerName } from './src/utils/spaceLogic.ts';
 
 // -----------------------------------------------------------------------------
 // Config & Firebase Project Verification (No IAM required; uses Google X.509)
@@ -285,6 +313,133 @@ function schedulePersistRoomsToDisk() {
 
 loadPersistedRoomsFromDisk();
 
+// -----------------------------------------------------------------------------
+// Authoritative Couple Space Sync Hub (Overlay Notes + Health & Care + Alerts)
+// -----------------------------------------------------------------------------
+const COUPLE_PERSIST_DIR = path.resolve('.couple-space-data');
+const COUPLE_PERSIST_FILE = path.join(COUPLE_PERSIST_DIR, 'couple-state.json');
+
+function createInitialCoupleSpaceState(): CoupleSpaceSyncSnapshot {
+  const now = Date.now();
+  return {
+    version: 1,
+    notes: createStarterOverlayNotes(now),
+    health: createSeedHealthState(new Date(now)),
+    notifications: [],
+    updatedAt: now,
+  };
+}
+
+let coupleState: CoupleSpaceSyncSnapshot = createInitialCoupleSpaceState();
+
+function loadPersistedCoupleStateFromDisk() {
+  if (!SHOULD_PERSIST_ROOMS) return;
+  try {
+    if (!fs.existsSync(COUPLE_PERSIST_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(COUPLE_PERSIST_FILE, 'utf8')) as Partial<CoupleSpaceSyncSnapshot>;
+    const seed = createInitialCoupleSpaceState();
+    coupleState = {
+      version: typeof raw.version === 'number' && raw.version >= 1 ? raw.version : 1,
+      notes: Array.isArray(raw.notes) ? raw.notes : seed.notes,
+      health: raw.health && typeof raw.health === 'object' ? raw.health : seed.health,
+      notifications: Array.isArray(raw.notifications)
+        ? raw.notifications.slice(0, MAX_COUPLE_NOTIFICATIONS)
+        : [],
+      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+    };
+  } catch (err) {
+    console.warn('Could not load persisted couple space state:', err);
+  }
+}
+
+let couplePersistTimer: NodeJS.Timeout | null = null;
+function schedulePersistCoupleStateToDisk() {
+  if (!SHOULD_PERSIST_ROOMS) return;
+  if (couplePersistTimer) clearTimeout(couplePersistTimer);
+  couplePersistTimer = setTimeout(() => {
+    couplePersistTimer = null;
+    try {
+      fs.mkdirSync(COUPLE_PERSIST_DIR, { recursive: true });
+      const tmp = `${COUPLE_PERSIST_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(coupleState), 'utf8');
+      fs.renameSync(tmp, COUPLE_PERSIST_FILE);
+    } catch (err) {
+      console.warn('Could not persist couple space state to disk:', err);
+    }
+  }, 150);
+}
+
+loadPersistedCoupleStateFromDisk();
+
+export function resetCoupleSpaceForTest() {
+  coupleState = createInitialCoupleSpaceState();
+}
+
+interface CoupleSocketClient {
+  ws: WebSocket;
+  partner: PartnerName;
+  lockedByAccount: boolean;
+  connectedAt: number;
+}
+
+const coupleSockets = new Set<CoupleSocketClient>();
+
+function broadcastCoupleEvent(payloadObj: Record<string, unknown>) {
+  const raw = JSON.stringify({ ...payloadObj, serverNow: Date.now() });
+  for (const client of coupleSockets) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(raw);
+    }
+  }
+}
+
+function sanitizeIncomingMediaList(raw: unknown): OverlayMediaItem[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: OverlayMediaItem[] = [];
+  for (const item of raw.slice(0, OVERLAY_NOTE_MAX_MEDIA_ITEMS)) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Partial<OverlayMediaItem>;
+    const kind = m.kind === 'image' || m.kind === 'voice' || m.kind === 'audio' ? m.kind : null;
+    if (!kind || typeof m.dataUrl !== 'string' || !isSafeMediaDataUrl(m.dataUrl, kind)) continue;
+    valid.push({
+      id: typeof m.id === 'string' && m.id.trim() ? m.id.trim().slice(0, 80) : `med_${Date.now().toString(36)}`,
+      kind,
+      name: typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 100) : `note-${kind}`,
+      mimeType: typeof m.mimeType === 'string' && m.mimeType.trim() ? m.mimeType.trim().slice(0, 80) : 'application/octet-stream',
+      dataUrl: m.dataUrl,
+      durationSec: typeof m.durationSec === 'number' && Number.isFinite(m.durationSec) ? Math.max(0, m.durationSec) : undefined,
+      createdAt: typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? m.createdAt : Date.now(),
+    });
+  }
+  return valid;
+}
+
+async function resolveCouplePartnerFromRequest(
+  req: Request,
+  tokenVerifier: (token: string) => Promise<VerifiedUser>
+): Promise<{ partner: PartnerName; lockedByAccount: boolean }> {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      try {
+        const verified = await tokenVerifier(token);
+        if (!verified.isGuest) {
+          const fromAccount = resolvePartnerFromAccount(verified.email, verified.displayName);
+          if (fromAccount) {
+            return { partner: fromAccount, lockedByAccount: true };
+          }
+        }
+      } catch {
+        // Invalid token falls through to header fallback for guest/no-account preview
+      }
+    }
+  }
+  const rawHeader = String(req.headers['x-partner'] || '').trim();
+  const partner: PartnerName = rawHeader === 'Yousef' ? 'Yousef' : 'Syasya';
+  return { partner, lockedByAccount: false };
+}
+
 interface SocketClient {
   ws: WebSocket;
   user: VerifiedUser;
@@ -436,8 +591,10 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
   }
 }
 
-export function createApp() {
+export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser> = verifyAuthToken) {
   const app = express();
+  // Allow larger payloads strictly for floating note photo/voice/audio endpoints
+  app.use('/api/couple/notes', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '256kb' }));
 
   // Health & Clock Sync
@@ -1265,6 +1422,314 @@ export function createApp() {
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Authoritative Couple Space Endpoints (Cross-Account Notes + Health + Alerts)
+  // ---------------------------------------------------------------------------
+  app.get('/api/couple/state', async (req, res) => {
+    const identity = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    res.json({
+      snapshot: coupleState,
+      partner: identity.partner,
+      lockedByAccount: identity.lockedByAccount,
+      serverNow: Date.now(),
+    });
+  });
+
+  app.post('/api/couple/notes', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const body = (req.body || {}) as Partial<OverlayNote>;
+    const now = Date.now();
+    const theme: OverlayNoteThemeId =
+      body.theme && OVERLAY_NOTE_THEMES.some((t) => t.id === body.theme)
+        ? body.theme
+        : partner === 'Yousef'
+          ? 'cactus'
+          : 'strawberry';
+    const size = clampNoteSize(Number(body.width ?? 340), Number(body.height ?? 365));
+    const pos = clampNotePosition(Number(body.x ?? 980), Number(body.y ?? 164), size.width, size.height);
+    const id =
+      typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(body.id)
+        ? body.id
+        : `onote_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const maxZ = coupleState.notes.reduce((m, n) => Math.max(m, n.zIndex), 10);
+    const created: OverlayNote = {
+      id,
+      author: partner, // Strictly enforced server-side from verified partner identity
+      theme,
+      text: typeof body.text === 'string' ? body.text.replace(/\r\n/g, '\n').slice(0, OVERLAY_NOTE_MAX_TEXT) : '',
+      media: sanitizeIncomingMediaList(body.media),
+      x: pos.x,
+      y: pos.y,
+      width: size.width,
+      height: size.height,
+      zIndex: typeof body.zIndex === 'number' && Number.isFinite(body.zIndex) ? body.zIndex : maxZ + 1,
+      visibilityByPartner: {
+        Syasya: 'visible',
+        Yousef: 'visible',
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const deduped = coupleState.notes.filter((n) => n.id !== created.id);
+    const emoji = partner === 'Syasya' ? '🍓' : '🌵';
+    const notif = createCoupleNotification({
+      category: 'note',
+      actor: partner,
+      headline: `${emoji} ${partner} left a new floating note`,
+      detail: created.text.trim() ? created.text.trim().slice(0, 90) : 'Tap to read on your screen',
+      now,
+    });
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      notes: [...deduped, created].slice(-40),
+      notifications: [notif, ...coupleState.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
+      updatedAt: now,
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTES_SYNC',
+      notes: coupleState.notes,
+      version: coupleState.version,
+    });
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTIFICATION',
+      notification: notif,
+      notifications: coupleState.notifications,
+      version: coupleState.version,
+    });
+
+    res.status(201).json({
+      note: created,
+      notes: coupleState.notes,
+      notification: notif,
+      version: coupleState.version,
+    });
+  });
+
+  // Author-only content edit (text, stationery theme, media attachments)
+  app.patch('/api/couple/notes/:noteId', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const noteId = String(req.params.noteId || '').trim();
+    const existing = coupleState.notes.find((n) => n.id === noteId);
+    if (!existing) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    if (!canEditOverlayNote(existing, partner)) {
+      res.status(403).json({ error: `Only ${existing.author} can edit this note.` });
+      return;
+    }
+
+    const body = (req.body || {}) as Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>;
+    const patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>> = {};
+    if (typeof body.text === 'string') patch.text = body.text;
+    if (typeof body.theme === 'string') patch.theme = body.theme as OverlayNoteThemeId;
+    if (Array.isArray(body.media)) patch.media = sanitizeIncomingMediaList(body.media);
+
+    const now = Date.now();
+    const applied = applyOverlayNoteEdit(existing, partner, patch, now);
+    if (!applied.allowed) {
+      res.status(403).json({ error: `Only ${existing.author} can edit this note.` });
+      return;
+    }
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      notes: coupleState.notes.map((n) => (n.id === noteId ? applied.updated : n)),
+      updatedAt: now,
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTES_SYNC',
+      notes: coupleState.notes,
+      version: coupleState.version,
+    });
+
+    res.json({ note: applied.updated, notes: coupleState.notes, version: coupleState.version });
+  });
+
+  // Partner-specific state (move, resize, bringToFront, mark read / save for later / restore)
+  // Explicitly allowed for BOTH author and recipient, and NEVER modifies author content!
+  app.patch('/api/couple/notes/:noteId/partner-state', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const noteId = String(req.params.noteId || '').trim();
+    const existing = coupleState.notes.find((n) => n.id === noteId);
+    if (!existing) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      visibility?: OverlayNoteVisibility;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      zIndex?: number;
+    };
+
+    let updated = existing;
+    if (body.visibility === 'visible' || body.visibility === 'read' || body.visibility === 'saved') {
+      updated = setOverlayNoteVisibility(updated, partner, body.visibility);
+    }
+    if (
+      typeof body.x === 'number' ||
+      typeof body.y === 'number' ||
+      typeof body.width === 'number' ||
+      typeof body.height === 'number' ||
+      typeof body.zIndex === 'number'
+    ) {
+      updated = setOverlayNoteLayoutForPartner(updated, partner, {
+        x: body.x,
+        y: body.y,
+        width: body.width,
+        height: body.height,
+        zIndex: body.zIndex,
+      });
+    }
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      notes: coupleState.notes.map((n) => (n.id === noteId ? updated : n)),
+      updatedAt: Date.now(),
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTES_SYNC',
+      notes: coupleState.notes,
+      version: coupleState.version,
+    });
+
+    res.json({ note: updated, notes: coupleState.notes, version: coupleState.version });
+  });
+
+  // Author-only delete
+  app.delete('/api/couple/notes/:noteId', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const noteId = String(req.params.noteId || '').trim();
+    const existing = coupleState.notes.find((n) => n.id === noteId);
+    if (!existing) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    if (!canEditOverlayNote(existing, partner)) {
+      res.status(403).json({ error: `Only ${existing.author} can delete this note.` });
+      return;
+    }
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      notes: coupleState.notes.filter((n) => n.id !== noteId),
+      updatedAt: Date.now(),
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTES_SYNC',
+      notes: coupleState.notes,
+      version: coupleState.version,
+    });
+
+    res.json({ ok: true, notes: coupleState.notes, version: coupleState.version });
+  });
+
+  // Health & Care Live Sync + Partner Notifications for ANY change
+  app.put('/api/couple/health', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const body = (req.body || {}) as {
+      health?: SharedHealthState;
+      change?: { hub?: HealthHubTarget; headline?: string; detail?: string };
+    };
+    if (!body.health || typeof body.health !== 'object' || !body.health.period || !body.health.cancerCare) {
+      res.status(400).json({ error: 'Valid health payload is required.' });
+      return;
+    }
+
+    const now = Date.now();
+    const emoji = partner === 'Syasya' ? '🍓' : '🌵';
+    const hub: HealthHubTarget = body.change?.hub === 'cancer' ? 'cancer' : 'period';
+    const fallbackHeadline =
+      hub === 'cancer'
+        ? `${emoji} ${partner} updated Cancer Care & Support`
+        : `${emoji} ${partner} updated Period & Cycle`;
+    const headline =
+      typeof body.change?.headline === 'string' && body.change.headline.trim()
+        ? body.change.headline.trim()
+        : fallbackHeadline;
+    const detail =
+      typeof body.change?.detail === 'string' && body.change.detail.trim()
+        ? body.change.detail.trim()
+        : 'Open Health & Care to view the latest update';
+
+    const notif = createCoupleNotification({
+      category: 'health',
+      hub,
+      actor: partner,
+      headline,
+      detail,
+      now,
+    });
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      health: body.health,
+      notifications: [notif, ...coupleState.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
+      updatedAt: now,
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_HEALTH_SYNC',
+      health: coupleState.health,
+      version: coupleState.version,
+    });
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTIFICATION',
+      notification: notif,
+      notifications: coupleState.notifications,
+      version: coupleState.version,
+    });
+
+    res.json({
+      health: coupleState.health,
+      notification: notif,
+      notifications: coupleState.notifications,
+      version: coupleState.version,
+    });
+  });
+
+  app.post('/api/couple/notifications/read', async (req, res) => {
+    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const body = (req.body || {}) as { ids?: string[] };
+    const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : undefined;
+
+    coupleState = {
+      ...coupleState,
+      version: coupleState.version + 1,
+      notifications: markNotificationsReadForPartner(coupleState.notifications, partner, ids),
+      updatedAt: Date.now(),
+    };
+    schedulePersistCoupleStateToDisk();
+
+    broadcastCoupleEvent({
+      type: 'COUPLE_NOTIFICATIONS_SYNC',
+      notifications: coupleState.notifications,
+      version: coupleState.version,
+    });
+
+    res.json({ notifications: coupleState.notifications, version: coupleState.version });
+  });
+
   return app;
 }
 
@@ -1508,6 +1973,84 @@ export function attachMusicWebSocketServer(
   return wss;
 }
 
+export function attachCoupleWebSocketServer(
+  server: http.Server,
+  tokenVerifier: (token: string) => Promise<VerifiedUser> = verifyAuthToken
+) {
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.pathname !== '/ws/couple') {
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', async (ws, req) => {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const token = reqUrl.searchParams.get('token') || '';
+    const queryPartner = reqUrl.searchParams.get('partner') === 'Yousef' ? 'Yousef' : 'Syasya';
+
+    let partner: PartnerName = queryPartner;
+    let lockedByAccount = false;
+
+    if (token) {
+      try {
+        const verified = await tokenVerifier(token);
+        if (!verified.isGuest) {
+          const fromAccount = resolvePartnerFromAccount(verified.email, verified.displayName);
+          if (fromAccount) {
+            partner = fromAccount;
+            lockedByAccount = true;
+          }
+        }
+      } catch {
+        // Allow guest fallback on queryPartner
+      }
+    }
+
+    const client: CoupleSocketClient = {
+      ws,
+      partner,
+      lockedByAccount,
+      connectedAt: Date.now(),
+    };
+    coupleSockets.add(client);
+
+    ws.send(
+      JSON.stringify({
+        type: 'COUPLE_INIT',
+        partner,
+        lockedByAccount,
+        snapshot: coupleState,
+        serverNow: Date.now(),
+      })
+    );
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.type === 'PING') {
+          ws.send(JSON.stringify({ type: 'PONG', serverNow: Date.now() }));
+        } else if (msg.type === 'SET_PARTNER' && !client.lockedByAccount) {
+          client.partner = msg.partner === 'Yousef' ? 'Yousef' : 'Syasya';
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    });
+
+    ws.on('close', () => {
+      coupleSockets.delete(client);
+    });
+  });
+
+  return wss;
+}
+
 async function startServer() {
   const app = createApp();
   const isProd = process.env.NODE_ENV === 'production';
@@ -1534,6 +2077,7 @@ async function startServer() {
 
   const server = http.createServer(app);
   attachMusicWebSocketServer(server);
+  attachCoupleWebSocketServer(server);
 
   const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {

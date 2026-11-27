@@ -175,6 +175,7 @@ export function PeriodCareTab() {
         },
       }),
       {
+        hub: 'period',
         headline: `${emoji} ${activePartner} logged period start`,
         detail: `Predicted ${period.periodLengthDays}-day window starting ${formatShortDate(todayIso)}`,
       }
@@ -184,120 +185,153 @@ export function PeriodCareTab() {
 
   const handleToggleDatePeriod = (isoDate: string) => {
     const wasLogged = period.loggedPeriodDates.includes(isoDate);
-    updateHealth((prev) => {
-      const nextDates = togglePeriodDateInList(prev.period.loggedPeriodDates, isoDate);
-      const existing = prev.period.dailyLogs[isoDate];
-      const nextFlow: FlowIntensity = wasLogged
-        ? 'none'
-        : existing?.flow && existing.flow !== 'none'
-          ? existing.flow
-          : 'medium';
-      return {
-        ...prev,
-        period: {
-          ...prev.period,
-          loggedPeriodDates: nextDates,
-          dailyLogs: {
-            ...prev.period.dailyLogs,
-            [isoDate]: {
-              date: isoDate,
-              flow: nextFlow,
-              symptoms: existing?.symptoms ?? [],
-              mood: existing?.mood,
-              note: existing?.note,
-              updatedBy: activePartner,
-              updatedAt: Date.now(),
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => {
+        const nextDates = togglePeriodDateInList(prev.period.loggedPeriodDates, isoDate);
+        const existing = prev.period.dailyLogs[isoDate];
+        const nextFlow: FlowIntensity = wasLogged
+          ? 'none'
+          : existing?.flow && existing.flow !== 'none'
+            ? existing.flow
+            : 'medium';
+        return {
+          ...prev,
+          period: {
+            ...prev.period,
+            loggedPeriodDates: nextDates,
+            dailyLogs: {
+              ...prev.period.dailyLogs,
+              [isoDate]: {
+                date: isoDate,
+                flow: nextFlow,
+                symptoms: existing?.symptoms ?? [],
+                mood: existing?.mood,
+                note: existing?.note,
+                updatedBy: activePartner,
+                updatedAt: Date.now(),
+              },
             },
           },
-        },
-      };
-    });
+        };
+      },
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} ${wasLogged ? 'removed' : 'marked'} a period day`,
+        detail: `${formatShortDate(isoDate)} in Period & Cycle calendar`,
+      }
+    );
     showToast(wasLogged ? `Removed period mark for ${formatShortDate(isoDate)}` : `Marked ${formatShortDate(isoDate)} as period day`);
   };
 
   const handleSetDayFlow = (isoDate: string, flow: FlowIntensity) => {
-    updateHealth((prev) => {
-      const existing = prev.period.dailyLogs[isoDate];
-      const hasDate = prev.period.loggedPeriodDates.includes(isoDate);
-      let nextDates = prev.period.loggedPeriodDates;
-      if (flow !== 'none' && !hasDate) {
-        nextDates = togglePeriodDateInList(nextDates, isoDate);
-      } else if (flow === 'none' && hasDate) {
-        nextDates = togglePeriodDateInList(nextDates, isoDate);
-      }
-      return {
-        ...prev,
-        period: {
-          ...prev.period,
-          loggedPeriodDates: nextDates,
-          dailyLogs: {
-            ...prev.period.dailyLogs,
-            [isoDate]: {
-              date: isoDate,
-              flow,
-              symptoms: existing?.symptoms ?? [],
-              mood: existing?.mood,
-              note: existing?.note,
-              updatedBy: activePartner,
-              updatedAt: Date.now(),
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => {
+        const existing = prev.period.dailyLogs[isoDate];
+        const hasDate = prev.period.loggedPeriodDates.includes(isoDate);
+        let nextDates = prev.period.loggedPeriodDates;
+        if (flow !== 'none' && !hasDate) {
+          nextDates = togglePeriodDateInList(nextDates, isoDate);
+        } else if (flow === 'none' && hasDate) {
+          nextDates = togglePeriodDateInList(nextDates, isoDate);
+        }
+        return {
+          ...prev,
+          period: {
+            ...prev.period,
+            loggedPeriodDates: nextDates,
+            dailyLogs: {
+              ...prev.period.dailyLogs,
+              [isoDate]: {
+                date: isoDate,
+                flow,
+                symptoms: existing?.symptoms ?? [],
+                mood: existing?.mood,
+                note: existing?.note,
+                updatedBy: activePartner,
+                updatedAt: Date.now(),
+              },
             },
           },
-        },
-      };
-    });
+        };
+      },
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} updated flow intensity`,
+        detail: `${formatShortDate(isoDate)} · Flow set to ${flow}`,
+      }
+    );
   };
 
   const handleToggleSymptom = (isoDate: string, symptom: string) => {
-    updateHealth((prev) => {
-      const existing = prev.period.dailyLogs[isoDate];
-      const prevSymptoms = existing?.symptoms ?? [];
-      const nextSymptoms = prevSymptoms.includes(symptom)
-        ? prevSymptoms.filter((s) => s !== symptom)
-        : [...prevSymptoms, symptom];
-      return {
-        ...prev,
-        period: {
-          ...prev.period,
-          dailyLogs: {
-            ...prev.period.dailyLogs,
-            [isoDate]: {
-              date: isoDate,
-              flow: existing?.flow ?? (prev.period.loggedPeriodDates.includes(isoDate) ? 'medium' : 'none'),
-              symptoms: nextSymptoms,
-              mood: existing?.mood,
-              note: existing?.note,
-              updatedBy: activePartner,
-              updatedAt: Date.now(),
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    const wasSelected = (period.dailyLogs[isoDate]?.symptoms ?? []).includes(symptom);
+    updateHealth(
+      (prev) => {
+        const existing = prev.period.dailyLogs[isoDate];
+        const prevSymptoms = existing?.symptoms ?? [];
+        const nextSymptoms = prevSymptoms.includes(symptom)
+          ? prevSymptoms.filter((s) => s !== symptom)
+          : [...prevSymptoms, symptom];
+        return {
+          ...prev,
+          period: {
+            ...prev.period,
+            dailyLogs: {
+              ...prev.period.dailyLogs,
+              [isoDate]: {
+                date: isoDate,
+                flow: existing?.flow ?? (prev.period.loggedPeriodDates.includes(isoDate) ? 'medium' : 'none'),
+                symptoms: nextSymptoms,
+                mood: existing?.mood,
+                note: existing?.note,
+                updatedBy: activePartner,
+                updatedAt: Date.now(),
+              },
             },
           },
-        },
-      };
-    });
+        };
+      },
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} ${wasSelected ? 'cleared' : 'logged'} symptom “${symptom}”`,
+        detail: `${formatShortDate(isoDate)} in Period & Cycle`,
+      }
+    );
   };
 
   const handleSaveDayNote = (isoDate: string, note: string) => {
     const trimmed = note.trim();
-    updateHealth((prev) => {
-      const existing = prev.period.dailyLogs[isoDate];
-      return {
-        ...prev,
-        period: {
-          ...prev.period,
-          dailyLogs: {
-            ...prev.period.dailyLogs,
-            [isoDate]: {
-              date: isoDate,
-              flow: existing?.flow ?? (prev.period.loggedPeriodDates.includes(isoDate) ? 'medium' : 'none'),
-              symptoms: existing?.symptoms ?? [],
-              mood: existing?.mood,
-              note: trimmed,
-              updatedBy: activePartner,
-              updatedAt: Date.now(),
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => {
+        const existing = prev.period.dailyLogs[isoDate];
+        return {
+          ...prev,
+          period: {
+            ...prev.period,
+            dailyLogs: {
+              ...prev.period.dailyLogs,
+              [isoDate]: {
+                date: isoDate,
+                flow: existing?.flow ?? (prev.period.loggedPeriodDates.includes(isoDate) ? 'medium' : 'none'),
+                symptoms: existing?.symptoms ?? [],
+                mood: existing?.mood,
+                note: trimmed,
+                updatedBy: activePartner,
+                updatedAt: Date.now(),
+              },
             },
           },
-        },
-      };
-    });
+        };
+      },
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} updated daily cycle note`,
+        detail: trimmed ? `${formatShortDate(isoDate)}: ${trimmed.slice(0, 80)}` : `Cleared note for ${formatShortDate(isoDate)}`,
+      }
+    );
     showToast(`Saved note for ${formatShortDate(isoDate)}`);
   };
 
@@ -314,18 +348,28 @@ export function PeriodCareTab() {
         },
       }),
       {
+        hub: 'period',
         headline: `${emoji} ${activePartner} shared a moment`,
-        detail: `“${moment}” in Health & Care`,
+        detail: `“${moment}” in Period & Cycle`,
       }
     );
     showToast(`Shared moment: ${moment}`);
   };
 
   const handleSetComfort = (level: 'low' | 'neutral' | 'high') => {
-    updateHealth((prev) => ({
-      ...prev,
-      period: { ...prev.period, comfortLevel: level },
-    }));
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    const label = level === 'low' ? 'Extra tender' : level === 'high' ? 'Feeling good' : 'Steady';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        period: { ...prev.period, comfortLevel: level },
+      }),
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} updated comfort level`,
+        detail: `Feeling ${label} today`,
+      }
+    );
   };
 
   const handleSavePartnerNote = (e: React.FormEvent) => {
@@ -343,6 +387,7 @@ export function PeriodCareTab() {
         },
       }),
       {
+        hub: 'period',
         headline: `${emoji} ${activePartner} left a care note`,
         detail: trimmed.slice(0, 70),
       }
@@ -369,16 +414,24 @@ export function PeriodCareTab() {
       return;
     }
     setVitalError(null);
-    updateHealth((prev) => ({
-      ...prev,
-      period: {
-        ...prev.period,
-        weightLogs: [
-          { id: `wt_${Date.now().toString(36)}`, date: todayIso, value: clamped },
-          ...prev.period.weightLogs,
-        ].slice(0, 30),
-      },
-    }));
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        period: {
+          ...prev.period,
+          weightLogs: [
+            { id: `wt_${Date.now().toString(36)}`, date: todayIso, value: clamped },
+            ...prev.period.weightLogs,
+          ].slice(0, 30),
+        },
+      }),
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} logged weight (${clamped} kg)`,
+        detail: `${formatShortDate(todayIso)} in Body Vitals`,
+      }
+    );
     setWeightInput('');
     showToast(`Weight logged: ${clamped} kg`);
   };
@@ -392,31 +445,47 @@ export function PeriodCareTab() {
       return;
     }
     setVitalError(null);
-    updateHealth((prev) => ({
-      ...prev,
-      period: {
-        ...prev.period,
-        temperatureLogs: [
-          { id: `tmp_${Date.now().toString(36)}`, date: todayIso, value: clamped },
-          ...prev.period.temperatureLogs,
-        ].slice(0, 30),
-      },
-    }));
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        period: {
+          ...prev.period,
+          temperatureLogs: [
+            { id: `tmp_${Date.now().toString(36)}`, date: todayIso, value: clamped },
+            ...prev.period.temperatureLogs,
+          ].slice(0, 30),
+        },
+      }),
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} logged temperature (${clamped} °C)`,
+        detail: `${formatShortDate(todayIso)} in Body Vitals`,
+      }
+    );
     setTempInput('');
     showToast(`Temperature logged: ${clamped} °C`);
   };
 
   const handleCycleSetting = (field: 'cycleLengthDays' | 'periodLengthDays', delta: number) => {
-    updateHealth((prev) => {
-      const current = prev.period[field];
-      const min = field === 'cycleLengthDays' ? 21 : 2;
-      const max = field === 'cycleLengthDays' ? 45 : 10;
-      const nextVal = Math.max(min, Math.min(max, current + delta));
-      return {
+    const current = period[field];
+    const min = field === 'cycleLengthDays' ? 21 : 2;
+    const max = field === 'cycleLengthDays' ? 45 : 10;
+    const nextVal = Math.max(min, Math.min(max, current + delta));
+    if (nextVal === current) return;
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    const label = field === 'cycleLengthDays' ? 'cycle length' : 'period length';
+    updateHealth(
+      (prev) => ({
         ...prev,
         period: { ...prev.period, [field]: nextVal },
-      };
-    });
+      }),
+      {
+        hub: 'period',
+        headline: `${emoji} ${activePartner} adjusted ${label}`,
+        detail: `Set default ${label} to ${nextVal} days`,
+      }
+    );
   };
 
   // Phase bar math
@@ -441,8 +510,7 @@ export function PeriodCareTab() {
         <div
           role="tablist"
           aria-label="Period tracker sections"
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[18px] border"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
+          className="glass-pill inline-flex flex-wrap items-center gap-1 p-1 rounded-full"
         >
           {(
             [
@@ -460,10 +528,11 @@ export function PeriodCareTab() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSubTab(tab.id)}
-                className="px-3.5 py-2 rounded-[14px] text-sm font-bold transition-colors min-h-[40px]"
+                className="px-4 py-2 rounded-full text-sm font-bold transition-all min-h-[38px] border"
                 style={{
                   background: active ? 'var(--soft)' : 'transparent',
-                  color: active ? 'var(--acc)' : 'var(--mut)',
+                  color: active ? 'var(--ink)' : 'var(--mut)',
+                  borderColor: active ? 'var(--line)' : 'transparent',
                 }}
               >
                 {tab.label}
@@ -473,17 +542,16 @@ export function PeriodCareTab() {
         </div>
 
         <div
-          className="inline-flex items-center gap-1 p-1 rounded-[16px] border self-start sm:self-auto"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
+          className="glass-pill inline-flex items-center gap-1 p-1 rounded-full self-start sm:self-auto"
           aria-label="Perspective mode"
         >
           <button
             type="button"
             onClick={() => setRoleView('tracker')}
-            className="px-3 py-1.5 rounded-[12px] text-xs font-bold transition-colors min-h-[36px]"
+            className="px-3.5 py-1.5 rounded-full text-xs font-bold transition-all min-h-[36px]"
             style={{
               background: roleView === 'tracker' ? 'var(--acc)' : 'transparent',
-              color: roleView === 'tracker' ? 'var(--card)' : 'var(--mut)',
+              color: roleView === 'tracker' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             Syasya · Tracker
@@ -491,10 +559,10 @@ export function PeriodCareTab() {
           <button
             type="button"
             onClick={() => setRoleView('partner')}
-            className="px-3 py-1.5 rounded-[12px] text-xs font-bold transition-colors min-h-[36px]"
+            className="px-3.5 py-1.5 rounded-full text-xs font-bold transition-all min-h-[36px]"
             style={{
               background: roleView === 'partner' ? 'var(--acc)' : 'transparent',
-              color: roleView === 'partner' ? 'var(--card)' : 'var(--mut)',
+              color: roleView === 'partner' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             Yousef · Partner View
@@ -538,7 +606,7 @@ export function PeriodCareTab() {
                     type="button"
                     onClick={handleLogPeriodStartToday}
                     className="inline-flex items-center gap-2 px-5 py-3 rounded-[18px] text-sm font-extrabold shadow-sm min-h-[44px] transition-opacity hover:opacity-95"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     <Droplets className="w-4 h-4" />
                     <span>{summary.isOnPeriod ? 'Update Period Start' : 'Period Starts'}</span>
@@ -548,7 +616,7 @@ export function PeriodCareTab() {
                     type="button"
                     onClick={() => setSubTab('selfcare')}
                     className="inline-flex items-center gap-2 px-5 py-3 rounded-[18px] text-sm font-extrabold shadow-sm min-h-[44px]"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     <HeartHandshake className="w-4 h-4" />
                     <span>Open Relief & Care Ideas</span>
@@ -582,7 +650,7 @@ export function PeriodCareTab() {
                   >
                     <span
                       className="text-[11px] font-extrabold px-2 py-0.5 rounded-md whitespace-nowrap"
-                      style={{ background: 'var(--ink)', color: 'var(--card)' }}
+                      style={{ background: 'var(--ink)', color: 'var(--acc-ink)' }}
                     >
                       Today · D{summary.cycleDay}
                     </span>
@@ -742,7 +810,7 @@ export function PeriodCareTab() {
                   <button
                     type="submit"
                     className="px-4 py-2 rounded-[12px] text-xs font-bold min-h-[36px]"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     Save care note
                   </button>
@@ -863,7 +931,7 @@ export function PeriodCareTab() {
                         type="button"
                         onClick={() => handleSaveDayNote(todayIso, todayNoteDraft)}
                         className="px-4 py-2 rounded-[14px] text-xs font-bold min-h-[42px] shrink-0"
-                        style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                        style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                       >
                         Save
                       </button>
@@ -1063,7 +1131,7 @@ export function PeriodCareTab() {
                   className="w-full py-3 px-4 rounded-[16px] text-sm font-extrabold flex items-center justify-center gap-2 min-h-[44px]"
                   style={{
                     background: selectedDayInfo.isLoggedPeriod ? 'var(--soft)' : 'var(--acc)',
-                    color: selectedDayInfo.isLoggedPeriod ? 'var(--acc)' : 'var(--card)',
+                    color: selectedDayInfo.isLoggedPeriod ? 'var(--acc)' : 'var(--acc-ink)',
                   }}
                 >
                   <Droplets className="w-4 h-4" />
@@ -1114,7 +1182,7 @@ export function PeriodCareTab() {
                     type="button"
                     onClick={() => handleSaveDayNote(selectedDate, calNoteDraft)}
                     className="w-full py-2.5 rounded-[14px] text-xs font-bold min-h-[40px]"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     Save Day Note
                   </button>
@@ -1400,7 +1468,7 @@ export function PeriodCareTab() {
                   <button
                     type="submit"
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-[14px] text-xs font-bold min-h-[42px]"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Log kg</span>
@@ -1421,13 +1489,20 @@ export function PeriodCareTab() {
                           <button
                             type="button"
                             onClick={() =>
-                              updateHealth((prev) => ({
-                                ...prev,
-                                period: {
-                                  ...prev.period,
-                                  weightLogs: prev.period.weightLogs.filter((w) => w.id !== entry.id),
-                                },
-                              }))
+                              updateHealth(
+                                (prev) => ({
+                                  ...prev,
+                                  period: {
+                                    ...prev.period,
+                                    weightLogs: prev.period.weightLogs.filter((w) => w.id !== entry.id),
+                                  },
+                                }),
+                                {
+                                  hub: 'period',
+                                  headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a weight entry`,
+                                  detail: `${entry.value} kg (${formatShortDate(entry.date)})`,
+                                }
+                              )
                             }
                             aria-label={`Delete weight log ${entry.value} kg`}
                             className="p-1 rounded hover:opacity-75"
@@ -1465,7 +1540,7 @@ export function PeriodCareTab() {
                   <button
                     type="submit"
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-[14px] text-xs font-bold min-h-[42px]"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Log °C</span>
@@ -1486,13 +1561,20 @@ export function PeriodCareTab() {
                           <button
                             type="button"
                             onClick={() =>
-                              updateHealth((prev) => ({
-                                ...prev,
-                                period: {
-                                  ...prev.period,
-                                  temperatureLogs: prev.period.temperatureLogs.filter((t) => t.id !== entry.id),
-                                },
-                              }))
+                              updateHealth(
+                                (prev) => ({
+                                  ...prev,
+                                  period: {
+                                    ...prev.period,
+                                    temperatureLogs: prev.period.temperatureLogs.filter((t) => t.id !== entry.id),
+                                  },
+                                }),
+                                {
+                                  hub: 'period',
+                                  headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a temperature entry`,
+                                  detail: `${entry.value} °C (${formatShortDate(entry.date)})`,
+                                }
+                              )
                             }
                             aria-label={`Delete temperature log ${entry.value} °C`}
                             className="p-1 rounded hover:opacity-75"

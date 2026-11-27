@@ -97,17 +97,26 @@ export interface OverlayMediaItem {
   createdAt: number;
 }
 
+export interface OverlayNoteLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex?: number;
+}
+
 export interface OverlayNote {
   id: string;
   author: PartnerName;
   theme: OverlayNoteThemeId;
   text: string;
   media: OverlayMediaItem[];
-  x: number; // px from viewport left
+  x: number; // px from viewport left (author default / initial position)
   y: number; // px from viewport top
   width: number;
   height: number;
   zIndex: number;
+  layoutByPartner?: Partial<Record<PartnerName, OverlayNoteLayout>>;
   visibilityByPartner: Record<PartnerName, OverlayNoteVisibility>;
   createdAt: number;
   updatedAt: number;
@@ -130,6 +139,52 @@ export function getNoteVisibilityForPartner(
   partner: PartnerName
 ): OverlayNoteVisibility {
   return note.visibilityByPartner?.[partner] ?? 'visible';
+}
+
+export function getNoteLayoutForPartner(
+  note: Pick<OverlayNote, 'x' | 'y' | 'width' | 'height' | 'zIndex' | 'layoutByPartner'>,
+  partner: PartnerName
+): { x: number; y: number; width: number; height: number; zIndex: number } {
+  const custom = note.layoutByPartner?.[partner];
+  return {
+    x: typeof custom?.x === 'number' && Number.isFinite(custom.x) ? custom.x : note.x,
+    y: typeof custom?.y === 'number' && Number.isFinite(custom.y) ? custom.y : note.y,
+    width: typeof custom?.width === 'number' && Number.isFinite(custom.width) ? custom.width : note.width,
+    height: typeof custom?.height === 'number' && Number.isFinite(custom.height) ? custom.height : note.height,
+    zIndex: typeof custom?.zIndex === 'number' && Number.isFinite(custom.zIndex) ? custom.zIndex : note.zIndex,
+  };
+}
+
+export function setOverlayNoteLayoutForPartner(
+  note: OverlayNote,
+  partner: PartnerName,
+  patch: Partial<OverlayNoteLayout>
+): OverlayNote {
+  const current = getNoteLayoutForPartner(note, partner);
+  const nextLayout: OverlayNoteLayout = {
+    x: typeof patch.x === 'number' && Number.isFinite(patch.x) ? patch.x : current.x,
+    y: typeof patch.y === 'number' && Number.isFinite(patch.y) ? patch.y : current.y,
+    width: typeof patch.width === 'number' && Number.isFinite(patch.width) ? patch.width : current.width,
+    height: typeof patch.height === 'number' && Number.isFinite(patch.height) ? patch.height : current.height,
+    zIndex: typeof patch.zIndex === 'number' && Number.isFinite(patch.zIndex) ? patch.zIndex : current.zIndex,
+  };
+  const isAuthor = note.author === partner;
+  return {
+    ...note,
+    ...(isAuthor
+      ? {
+          x: nextLayout.x,
+          y: nextLayout.y,
+          width: nextLayout.width,
+          height: nextLayout.height,
+          zIndex: nextLayout.zIndex ?? note.zIndex,
+        }
+      : {}),
+    layoutByPartner: {
+      ...(note.layoutByPartner ?? {}),
+      [partner]: nextLayout,
+    },
+  };
 }
 
 export function clampNoteSize(

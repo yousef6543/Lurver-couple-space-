@@ -1,20 +1,41 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, ChevronDown, LogIn, LogOut, Search, Settings, Sparkles } from 'lucide-react';
+import {
+  Bell,
+  BellRing,
+  CheckCheck,
+  ChevronDown,
+  Lock,
+  LogIn,
+  LogOut,
+  Search,
+  Settings,
+  Sparkles,
+} from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
-import { getGreeting } from '../utils/spaceLogic';
+import { useOverlayNotes } from '../context/OverlayNotesContext';
+import { formatScratchpadTimestamp, getGreeting } from '../utils/spaceLogic';
 
 export function TopBar({ subtitle }: { subtitle?: string }) {
   const {
     activePartner,
+    isPartnerLocked,
+    theme,
     setThemeMode,
     setSearchOpen,
     setSettingsOpen,
     openPlanner,
+    openHealthHub,
+    notifications,
+    unreadNotificationCount,
+    markNotificationsRead,
+    browserNotifPermission,
+    requestBrowserNotifications,
     state,
     setView,
   } = useSpace();
   const { user, signInWithGoogle, logout } = useAuth();
+  const { setTrayOpen } = useOverlayNotes();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -48,13 +69,13 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         </h1>
       </div>
 
-      <div ref={wrapRef} className="flex items-center gap-2 sm:gap-3 relative pt-1 whitespace-nowrap">
+      <div ref={wrapRef} className="flex items-center gap-2 sm:gap-2.5 relative pt-1 whitespace-nowrap">
         <button
           type="button"
           onClick={() => openPlanner()}
           aria-label="Think together planner"
           title="Deep Thinking Planner"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-semibold bg-black/30 hover:bg-black/45 border border-white/15 backdrop-blur-sm transition-colors"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm font-semibold bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <Sparkles className="w-4 h-4" />
           <span className="hidden sm:inline">Think together</span>
@@ -65,70 +86,166 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
           onClick={() => setSearchOpen(true)}
           aria-label="Search shared space"
           title="Search (Ctrl+K)"
-          className="w-9 h-9 rounded-full flex items-center justify-center bg-black/30 hover:bg-black/45 border border-white/15 backdrop-blur-sm transition-colors"
+          className="w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <Search className="w-4 h-4 sm:w-5 sm:h-5" />
         </button>
 
         <button
           type="button"
+          data-testid="topbar-notifications-btn"
           onClick={(e) => {
             e.stopPropagation();
             setNotifOpen((o) => !o);
             setMenuOpen(false);
           }}
-          aria-label="Shared activity updates"
-          title="Recent activity"
-          className="relative w-9 h-9 rounded-full flex items-center justify-center bg-black/30 hover:bg-black/45 border border-white/15 backdrop-blur-sm transition-colors"
+          aria-label={
+            unreadNotificationCount > 0
+              ? `Shared notifications (${unreadNotificationCount} unread)`
+              : 'Shared activity updates'
+          }
+          title="Partner notifications & recent activity"
+          className="relative w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
-          {state.activities.length > 0 && (
+          {unreadNotificationCount > 0 ? (
+            <span
+              data-testid="topbar-unread-badge"
+              className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold leading-[18px] text-center bg-[#e11d48] text-white border border-white absolute -top-1 -right-1 tabular-nums"
+            >
+              {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+            </span>
+          ) : state.activities.length > 0 ? (
             <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white bg-[#ffe5e8] absolute top-1.5 right-1.5" />
-          )}
+          ) : null}
         </button>
 
         <button
           type="button"
+          data-testid="topbar-partner-btn"
           onClick={(e) => {
             e.stopPropagation();
             setMenuOpen((o) => !o);
             setNotifOpen(false);
           }}
-          className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-1.5 rounded-full font-semibold text-sm sm:text-[15px] bg-black/30 hover:bg-black/45 border border-white/15 backdrop-blur-sm transition-colors"
+          className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-1.5 rounded-full font-semibold text-sm sm:text-[15px] bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <span>{activePartner}</span>
+          {isPartnerLocked && <Lock className="w-3 h-3 opacity-80" aria-hidden="true" />}
           <ChevronDown className="w-4 h-4" />
         </button>
 
-        {/* Activity Popover */}
+        {/* Notifications & Activity Popover */}
         {notifOpen && (
           <div
-            className="absolute right-0 top-12 w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-3 shadow-2xl z-[60] border text-left whitespace-normal [text-shadow:none]"
-            style={{ background: 'var(--card)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+            data-testid="topbar-notifications-popover"
+            className="glass-popover absolute right-0 top-12 w-96 max-w-[calc(100vw-2rem)] rounded-[22px] p-3 z-[60] text-left whitespace-normal [text-shadow:none]"
+            style={{ color: 'var(--ink)' }}
           >
-            <div className="flex items-center justify-between px-2 pb-2 border-b" style={{ borderColor: 'var(--line)' }}>
-              <span className="font-extrabold text-sm">Recent shared activity</span>
-              <span className="text-xs font-semibold" style={{ color: 'var(--mut)' }}>
-                {state.activities.length} updates
-              </span>
-            </div>
-            <div className="max-h-72 overflow-y-auto divide-y mt-1" style={{ borderColor: 'var(--line)' }}>
-              {state.activities.slice(0, 6).map((act) => (
+            <div className="flex items-center justify-between gap-2 px-2 pb-2 border-b" style={{ borderColor: 'var(--line)' }}>
+              <div>
+                <span className="font-extrabold text-sm">Partner notifications</span>
+                <p className="text-[11px] font-semibold" style={{ color: 'var(--mut)' }}>
+                  Health & Care + Floating Notes live feed
+                </p>
+              </div>
+              {unreadNotificationCount > 0 && (
                 <button
-                  key={act.id}
                   type="button"
-                  onClick={() => {
-                    setView(act.targetView);
-                    setNotifOpen(false);
-                  }}
-                  className="w-full text-left px-2 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                  onClick={() => markNotificationsRead()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold"
+                  style={{ background: 'var(--soft)', color: 'var(--acc)' }}
                 >
-                  <p className="text-sm font-bold leading-snug">{act.headline}</p>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
-                    {act.detail}
-                  </p>
+                  <CheckCheck className="w-3 h-3" />
+                  <span>Mark read</span>
                 </button>
-              ))}
+              )}
+            </div>
+
+            {browserNotifPermission === 'default' && (
+              <div
+                className="mt-2 px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2"
+                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+              >
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--mut)' }}>
+                  Get instant alerts when your partner updates Health & Care
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void requestBrowserNotifications()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0"
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                >
+                  <BellRing className="w-3 h-3" />
+                  <span>Enable</span>
+                </button>
+              </div>
+            )}
+
+            <div className="max-h-80 overflow-y-auto divide-y mt-1.5" style={{ borderColor: 'var(--line)' }}>
+              {notifications.length > 0 && (
+                <>
+                  {notifications.slice(0, 12).map((notif) => {
+                    const isUnread = !notif.readBy?.[activePartner];
+                    return (
+                      <button
+                        key={notif.id}
+                        type="button"
+                        onClick={() => {
+                          markNotificationsRead([notif.id]);
+                          setNotifOpen(false);
+                          if (notif.category === 'health') {
+                            openHealthHub(notif.hub ?? 'period');
+                          } else {
+                            setTrayOpen(true);
+                          }
+                        }}
+                        className="w-full text-left px-2.5 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors flex items-start gap-2.5"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                          style={{
+                            background: isUnread ? 'var(--acc)' : 'transparent',
+                            border: isUnread ? 'none' : '1px solid var(--line)',
+                          }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold leading-snug">{notif.headline}</p>
+                          <p className="text-xs mt-0.5 line-clamp-2" style={{ color: 'var(--mut)' }}>
+                            {notif.detail}
+                          </p>
+                          <p className="text-[10px] font-semibold mt-1" style={{ color: 'var(--mut)' }}>
+                            {notif.category === 'health'
+                              ? notif.hub === 'cancer'
+                                ? 'Cancer Care'
+                                : 'Period & Cycle'
+                              : 'Floating Note'}{' '}
+                            · {formatScratchpadTimestamp(notif.createdAt)}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              {notifications.length === 0 &&
+                state.activities.slice(0, 6).map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() => {
+                      setView(act.targetView);
+                      setNotifOpen(false);
+                    }}
+                    className="w-full text-left px-2 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                  >
+                    <p className="text-sm font-bold leading-snug">{act.headline}</p>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
+                      {act.detail}
+                    </p>
+                  </button>
+                ))}
             </div>
           </div>
         )}
@@ -136,11 +253,26 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         {/* User / Theme Switcher & Account Menu */}
         {menuOpen && (
           <div
-            className="absolute right-0 top-12 min-w-[210px] rounded-2xl p-1.5 shadow-2xl z-[60] border text-left [text-shadow:none]"
-            style={{ background: 'var(--card)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+            className="glass-popover absolute right-0 top-12 min-w-[235px] rounded-[22px] p-1.5 z-[60] text-left [text-shadow:none]"
+            style={{ color: 'var(--ink)' }}
           >
+            {isPartnerLocked && (
+              <div
+                className="px-3 py-2 mb-1 rounded-xl border text-xs"
+                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+              >
+                <p className="font-extrabold flex items-center gap-1.5">
+                  <Lock className="w-3 h-3" style={{ color: 'var(--acc)' }} />
+                  <span>Signed in as {activePartner}</span>
+                </p>
+                <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--mut)' }}>
+                  {user?.email || 'Account identity locked'}
+                </p>
+              </div>
+            )}
+
             <p className="px-3 pt-1.5 pb-1 text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-              Switch space theme
+              {isPartnerLocked ? 'Appearance theme' : 'Switch partner / theme'}
             </p>
             <button
               type="button"
@@ -148,9 +280,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('light');
                 setMenuOpen(false);
               }}
-              className="block w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              🍓 Syasya (Light)
+              <span>{isPartnerLocked ? '☀️ Light theme' : '🍓 Syasya (Light)'}</span>
+              {theme === 'light' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
             </button>
             <button
               type="button"
@@ -158,9 +291,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('dark');
                 setMenuOpen(false);
               }}
-              className="block w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              🌵 Yousef (Dark)
+              <span>{isPartnerLocked ? '🌙 Dark theme' : '🌵 Yousef (Dark)'}</span>
+              {theme === 'dark' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
             </button>
 
             <div className="my-1.5 border-t" style={{ borderColor: 'var(--line)' }} />

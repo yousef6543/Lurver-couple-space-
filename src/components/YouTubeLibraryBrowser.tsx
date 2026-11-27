@@ -686,7 +686,7 @@ export function YouTubeLibraryBrowser({
                       className="px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
                       style={{
                         background: active ? 'var(--acc)' : 'var(--hero)',
-                        color: active ? 'var(--card)' : 'var(--ink)',
+                        color: active ? 'var(--acc-ink)' : 'var(--ink)',
                       }}
                     >
                       {chip}
@@ -1085,7 +1085,7 @@ export function YouTubeLibraryBrowser({
                         )
                       }
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold"
-                      style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                      style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                     >
                       <Play className="w-3.5 h-3.5" />
                       Play playlist

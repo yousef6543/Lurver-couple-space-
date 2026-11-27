@@ -766,7 +766,7 @@ export function ChatView() {
                         onClick={() => togglePlayVoice(m)}
                         aria-label="Play voice message"
                         className="w-9 h-9 rounded-full grid place-items-center shrink-0"
-                        style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                        style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                       >
                         {playingId === m.id ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                       </button>
@@ -931,7 +931,7 @@ export function ChatView() {
               onClick={() => stopVoiceRecording(true)}
               aria-label="Send voice message"
               className="w-11 h-11 rounded-full grid place-items-center"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               <Send className="w-5 h-5" />
             </button>
@@ -987,7 +987,7 @@ export function ChatView() {
               aria-label={draft.trim() ? 'Send message' : 'Record voice message'}
               title={draft.trim() ? 'Send (right-click to schedule)' : 'Record voice note'}
               className="w-11 h-11 rounded-full grid place-items-center shrink-0"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               {draft.trim() ? <Send className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
             </button>

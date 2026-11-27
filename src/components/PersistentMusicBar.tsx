@@ -57,20 +57,19 @@ export function PersistentMusicBar() {
       {/* Policy-compliant visible docked mini-player when listening outside Music Room */}
       {showMiniPlayer && (
         <div
-          className="fixed right-3 sm:right-5 bottom-[84px] z-40 w-[236px] sm:w-[272px] rounded-2xl overflow-hidden shadow-2xl border"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
+          className="glass-bar fixed right-3 sm:right-5 bottom-[96px] z-40 w-[236px] sm:w-[272px] rounded-[22px] overflow-hidden"
           aria-label="Docked music video player"
         >
           <div
-            className="flex items-center justify-between gap-2 px-3 py-1.5 border-b"
-            style={{ background: 'var(--side)', borderColor: 'var(--line)' }}
+            className="flex items-center justify-between gap-2 px-3 py-2 border-b"
+            style={{ borderColor: 'var(--line)' }}
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ background: bar.isPlaying ? 'var(--ok)' : 'var(--mut)' }}
               />
-              <span className="text-[11px] font-bold truncate" style={{ color: 'var(--mut)' }}>
+              <span className="text-[11px] font-bold truncate" style={{ color: 'var(--ink)' }}>
                 {activeRoom?.name || 'Music Room'}
               </span>
             </div>
@@ -78,8 +77,8 @@ export function PersistentMusicBar() {
               type="button"
               onClick={() => openRooms('music')}
               aria-label="Expand Music Room"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold shrink-0"
-              style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 border"
+              style={{ background: 'var(--soft)', color: 'var(--ink)', borderColor: 'var(--line)' }}
             >
               <Maximize2 className="w-3 h-3" />
               <span>Expand</span>
@@ -104,21 +103,17 @@ export function PersistentMusicBar() {
       <aside
         aria-label="Music playback controls"
         data-testid="persistent-music-bar"
-        className="fixed bottom-0 inset-x-0 z-40 border-t shadow-[0_-8px_30px_rgba(0,0,0,0.08)]"
-        style={{
-          background: 'var(--card)',
-          borderColor: 'var(--line)',
-        }}
+        className="glass-bar fixed bottom-2.5 inset-x-2.5 sm:inset-x-4 z-40 rounded-[26px] overflow-hidden"
       >
         {/* Top slim progress indicator */}
-        <div className="w-full h-[3px] overflow-hidden" style={{ background: 'var(--line)' }}>
+        <div className="w-full h-[2.5px] overflow-hidden" style={{ background: 'rgba(255,255,255,0.14)' }}>
           <div
             className="h-full transition-[width] duration-300"
             style={{ width: `${bar.progressPercent}%`, background: 'var(--acc)' }}
           />
         </div>
 
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-6 h-[68px] sm:h-[72px] flex sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2.5 sm:gap-4">
+        <div className="max-w-[1600px] mx-auto px-3.5 sm:px-5 lg:px-6 h-[66px] sm:h-[70px] flex sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2.5 sm:gap-4">
           {/* Left: Track Artwork + Song Title & Subtitle */}
           <button
             type="button"
@@ -132,7 +127,7 @@ export function PersistentMusicBar() {
           >
             <div
               className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center border"
-              style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+              style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
             >
               {bar.hasTrack && playback.thumbnail ? (
                 <img
@@ -146,7 +141,7 @@ export function PersistentMusicBar() {
               {bar.isPlaying && (
                 <span
                   className="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full ring-2"
-                  style={{ background: 'var(--ok)', boxShadow: '0 0 0 2px var(--card)' }}
+                  style={{ background: 'var(--ok)', boxShadow: '0 0 0 2px var(--card-solid)' }}
                 />
               )}
             </div>
@@ -162,8 +157,8 @@ export function PersistentMusicBar() {
                 </p>
                 {bar.isPlaying && (
                   <span
-                    className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0"
-                    style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+                    className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 border"
+                    style={{ background: 'var(--soft)', color: 'var(--ink)', borderColor: 'var(--line)' }}
                   >
                     Playing
                   </span>
@@ -176,15 +171,15 @@ export function PersistentMusicBar() {
           </button>
 
           {/* Center: Previous / Play-Pause / Skip Next Transport Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={handleSkipPrev}
               disabled={!bar.canSkipPrev}
               aria-label="Previous song"
               title={bar.canSkipPrev ? 'Previous song' : 'Join a Music Room and queue songs to skip'}
-              className="w-9 h-9 rounded-full flex items-center justify-center transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ background: 'var(--hero)', color: 'var(--acc)' }}
+              className="w-9 h-9 rounded-full flex items-center justify-center border transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: 'var(--wall)', color: 'var(--ink)', borderColor: 'var(--line)' }}
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -201,8 +196,8 @@ export function PersistentMusicBar() {
                     : 'Play for everyone'
                   : 'Open Music Room to play songs together'
               }
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shadow-sm transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shadow-md transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               {bar.isPlaying ? (
                 <Pause className="w-5 h-5" />
@@ -223,8 +218,8 @@ export function PersistentMusicBar() {
                     ? 'Next song'
                     : 'Queue songs in Music Room to skip'
               }
-              className="w-9 h-9 rounded-full flex items-center justify-center transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ background: 'var(--hero)', color: 'var(--acc)' }}
+              className="w-9 h-9 rounded-full flex items-center justify-center border transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: 'var(--wall)', color: 'var(--ink)', borderColor: 'var(--line)' }}
             >
               <SkipForward className="w-4 h-4" />
             </button>
@@ -235,7 +230,7 @@ export function PersistentMusicBar() {
             {bar.hasTrack && (
               <span
                 className="text-xs font-semibold tabular-nums whitespace-nowrap"
-                style={{ color: 'var(--mut)' }}
+                style={{ color: 'var(--ink)' }}
               >
                 {bar.elapsedLabel} / {bar.durationLabel}
               </span>
@@ -255,10 +250,11 @@ export function PersistentMusicBar() {
             <button
               type="button"
               onClick={() => openRooms('music')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border transition-colors"
               style={{
-                background: isMusicRoomVisible ? 'var(--soft)' : 'var(--hero)',
-                color: 'var(--acc)',
+                background: isMusicRoomVisible ? 'var(--soft)' : 'var(--wall)',
+                color: 'var(--ink)',
+                borderColor: 'var(--line)',
               }}
             >
               <ListMusic className="w-3.5 h-3.5 shrink-0" />

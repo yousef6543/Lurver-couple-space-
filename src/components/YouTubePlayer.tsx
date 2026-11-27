@@ -415,7 +415,7 @@ export function YouTubePlayer({
             type="button"
             onClick={handleManualSyncUnlock}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-bold whitespace-nowrap"
-            style={{ background: 'var(--acc)', color: 'var(--card)' }}
+            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
           >
             <RefreshCw className="w-4 h-4" />
             Sync & Play Audio

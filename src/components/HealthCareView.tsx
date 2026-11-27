@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
-import { CalendarHeart, HeartHandshake } from 'lucide-react';
+import React from 'react';
+import { BellRing, CalendarHeart, HeartHandshake } from 'lucide-react';
+import { useSpace } from '../context/SpaceContext';
 import { TopBar } from './TopBar';
 import { PeriodCareTab } from './PeriodCareTab';
 import { CancerCareTab } from './CancerCareTab';
 
-type HealthHubTab = 'period' | 'cancer';
-
 export function HealthCareView() {
-  const [activeHub, setActiveHub] = useState<HealthHubTab>('period');
+  const {
+    healthHub,
+    setHealthHub,
+    browserNotifPermission,
+    requestBrowserNotifications,
+  } = useSpace();
 
   return (
     <div className="max-w-[1160px] mx-auto space-y-5">
@@ -18,18 +22,19 @@ export function HealthCareView() {
         <div
           role="tablist"
           aria-label="Health and Care hubs"
-          className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-[22px] border"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
+          className="inline-flex flex-wrap items-center gap-2.5"
         >
           <button
             type="button"
             role="tab"
-            aria-selected={activeHub === 'period'}
-            onClick={() => setActiveHub('period')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[16px] text-sm font-extrabold transition-colors min-h-[44px]"
+            aria-selected={healthHub === 'period'}
+            onClick={() => setHealthHub('period')}
+            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-extrabold transition-all min-h-[44px] ${
+              healthHub === 'period' ? 'shadow-md' : 'glass-pill'
+            }`}
             style={{
-              background: activeHub === 'period' ? 'var(--acc)' : 'transparent',
-              color: activeHub === 'period' ? 'var(--card)' : 'var(--ink)',
+              background: healthHub === 'period' ? 'var(--acc)' : undefined,
+              color: healthHub === 'period' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             <CalendarHeart className="w-4 h-4" />
@@ -38,12 +43,14 @@ export function HealthCareView() {
           <button
             type="button"
             role="tab"
-            aria-selected={activeHub === 'cancer'}
-            onClick={() => setActiveHub('cancer')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[16px] text-sm font-extrabold transition-colors min-h-[44px]"
+            aria-selected={healthHub === 'cancer'}
+            onClick={() => setHealthHub('cancer')}
+            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-extrabold transition-all min-h-[44px] ${
+              healthHub === 'cancer' ? 'shadow-md' : 'glass-pill'
+            }`}
             style={{
-              background: activeHub === 'cancer' ? 'var(--acc)' : 'transparent',
-              color: activeHub === 'cancer' ? 'var(--card)' : 'var(--ink)',
+              background: healthHub === 'cancer' ? 'var(--acc)' : undefined,
+              color: healthHub === 'cancer' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             <HeartHandshake className="w-4 h-4" />
@@ -51,12 +58,28 @@ export function HealthCareView() {
           </button>
         </div>
 
-        <p className="text-xs font-semibold px-3.5 py-1.5 rounded-full bg-black/35 text-white/95 backdrop-blur-sm self-start sm:self-auto">
-          Private partner care space · synced live between Syasya & Yousef
-        </p>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <p
+            className="glass-pill text-xs font-semibold px-4 py-2 rounded-full"
+            style={{ color: 'var(--ink)' }}
+          >
+            Live sync & instant partner alerts active
+          </p>
+          {browserNotifPermission === 'default' && (
+            <button
+              type="button"
+              onClick={() => void requestBrowserNotifications()}
+              className="glass-pill inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-1.5 rounded-full min-h-[34px]"
+              style={{ color: 'var(--acc)' }}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Enable device alerts</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {activeHub === 'period' ? <PeriodCareTab /> : <CancerCareTab />}
+      {healthHub === 'period' ? <PeriodCareTab /> : <CancerCareTab />}
     </div>
   );
 }

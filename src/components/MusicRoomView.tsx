@@ -209,7 +209,7 @@ export function MusicRoomView() {
               type="submit"
               disabled={guestBusy}
               className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full font-bold text-sm sm:text-base whitespace-nowrap shadow-sm transition-transform active:scale-[0.98]"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               <Music2 className="w-4 h-4 shrink-0" />
               <span>{guestBusy ? 'Starting…' : 'Continue without an account'}</span>
@@ -549,7 +549,7 @@ export function MusicRoomView() {
                     disabled={!playback.videoId && queue.length === 0}
                     aria-label={playback.status === 'playing' ? 'Pause for everyone' : 'Play for everyone'}
                     className="inline-flex items-center gap-2 px-7 py-3.5 rounded-full font-bold text-base disabled:opacity-40 whitespace-nowrap"
-                    style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                   >
                     {playback.status === 'playing' ? (
                       <>

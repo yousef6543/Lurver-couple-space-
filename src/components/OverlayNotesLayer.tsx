@@ -118,22 +118,18 @@ export function OverlayNotesLayer() {
       </div>
 
       {/* Compact Floating Notes Dock (always reachable above Persistent Music Bar) */}
-      <div className="fixed right-3 sm:right-4 bottom-[86px] z-40 flex items-center gap-2 pointer-events-auto">
+      <div className="fixed right-3 sm:right-4 bottom-[94px] z-40 flex items-center gap-2 pointer-events-auto">
         <button
           type="button"
           data-testid="overlay-notes-tray-btn"
           onClick={() => setTrayOpen(!trayOpen)}
           aria-label="Open overlay notes tray"
-          className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-extrabold shadow-lg border backdrop-blur-md transition-transform hover:scale-[1.02]"
-          style={{
-            background: 'var(--card)',
-            color: 'var(--ink)',
-            borderColor: 'var(--line)',
-          }}
+          className="glass-pill inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-extrabold transition-transform hover:scale-[1.02]"
+          style={{ color: 'var(--ink)' }}
         >
           <StickyNote className="w-4 h-4" style={{ color: 'var(--acc)' }} />
           <span>Notes</span>
-          <span className="tabular-nums opacity-75">
+          <span className="tabular-nums opacity-80">
             {visibleNotes.length}/{notes.length}
           </span>
         </button>
@@ -147,7 +143,7 @@ export function OverlayNotesLayer() {
           className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-extrabold shadow-lg transition-transform hover:scale-[1.02]"
           style={{
             background: 'var(--acc)',
-            color: 'var(--card)',
+            color: 'var(--acc-ink)',
           }}
         >
           <Plus className="w-4 h-4" />
@@ -158,18 +154,14 @@ export function OverlayNotesLayer() {
       {/* Notes Manager Drawer (Saved for Later, Read, On Screen, and 6-Frame Picker) */}
       {trayOpen && (
         <div
-          className="fixed inset-0 z-[65] bg-black/30 backdrop-blur-[2px] flex justify-end"
+          className="fixed inset-0 z-[65] bg-black/35 backdrop-blur-[2px] flex justify-end"
           onClick={() => setTrayOpen(false)}
         >
           <aside
             data-testid="overlay-notes-drawer"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[400px] h-full shadow-2xl border-l flex flex-col overflow-hidden"
-            style={{
-              background: 'var(--card)',
-              color: 'var(--ink)',
-              borderColor: 'var(--line)',
-            }}
+            className="glass-popover w-full max-w-[400px] h-full border-y-0 border-r-0 flex flex-col overflow-hidden"
+            style={{ color: 'var(--ink)' }}
           >
             {/* Header */}
             <div
@@ -231,7 +223,7 @@ export function OverlayNotesLayer() {
                     setTrayOpen(false);
                   }}
                   className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-full text-xs font-extrabold"
-                  style={{ background: 'var(--acc)', color: '#ffffff' }}
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Drop Note Now</span>
@@ -266,8 +258,8 @@ export function OverlayNotesLayer() {
                     onClick={() => setTrayFilter(tab.id)}
                     className="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0"
                     style={{
-                      background: active ? 'var(--acc)' : 'var(--hero)',
-                      color: active ? '#ffffff' : 'var(--ink)',
+                      background: active ? 'var(--acc)' : 'var(--wall)',
+                      color: active ? 'var(--acc-ink)' : 'var(--ink)',
                     }}
                   >
                     {tab.label}
@@ -359,7 +351,7 @@ export function OverlayNotesLayer() {
                               type="button"
                               onClick={() => setNoteVisibility(note.id, 'visible')}
                               className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-extrabold"
-                              style={{ background: 'var(--acc)', color: '#ffffff' }}
+                              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                             >
                               <Eye className="w-3 h-3" />
                               <span>Show on screen</span>
@@ -415,8 +407,8 @@ export function OverlayNotesLayer() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-w-3xl w-full rounded-3xl overflow-hidden shadow-2xl border"
-            style={{ background: 'var(--card)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+            className="glass-popover max-w-3xl w-full rounded-3xl overflow-hidden"
+            style={{ color: 'var(--ink)' }}
           >
             <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b" style={{ borderColor: 'var(--line)' }}>
               <div className="min-w-0">
@@ -430,7 +422,7 @@ export function OverlayNotesLayer() {
                   type="button"
                   onClick={() => downloadMediaItem(lightbox.item)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold"
-                  style={{ background: 'var(--acc)', color: '#ffffff' }}
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Save Image</span>

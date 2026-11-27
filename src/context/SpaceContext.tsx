@@ -13,6 +13,23 @@ import {
 } from '../utils/spaceLogic';
 import { ambientAudio } from '../utils/ambientAudio';
 import type { SharedHealthState } from '../utils/healthCareLogic';
+import { useAuth } from './AuthContext';
+import { resolveEffectivePartner } from '../utils/partnerIdentity';
+import {
+  countUnreadNotifications,
+  markNotificationsReadForPartner,
+  mergeNotificationLists,
+  type CoupleNotification,
+  type HealthHubTarget,
+} from '../utils/coupleSyncLogic';
+import {
+  buildCoupleWebSocketUrl,
+  dispatchRemoteNotesSync,
+  fetchCoupleSpaceState,
+  markCoupleNotificationsReadRemote,
+  syncCoupleHealthRemote,
+  type CoupleRemoteSyncEvent,
+} from '../services/coupleSyncClient';
 
 export type AppView = 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health';
 export type RoomSubTab = 'study' | 'music';
@@ -25,12 +42,16 @@ interface SpaceContextValue {
   theme: ThemeMode;
   activePartner: PartnerName;
   peerPartner: PartnerName;
+  isPartnerLocked: boolean;
   setThemeMode: (mode: ThemeMode) => void;
   view: AppView;
   setView: (view: AppView) => void;
   roomSubTab: RoomSubTab;
   setRoomSubTab: (tab: RoomSubTab) => void;
   openRooms: (tab: RoomSubTab) => void;
+  healthHub: HealthHubTarget;
+  setHealthHub: (hub: HealthHubTarget) => void;
+  openHealthHub: (hub: HealthHubTarget) => void;
   state: SharedSpaceState;
   // Tasks
   toggleTask: (id: string) => void;
@@ -72,8 +93,16 @@ interface SpaceContextValue {
   // Health & Care
   updateHealth: (
     updater: (prev: SharedHealthState) => SharedHealthState,
-    activity?: { headline: string; detail: string }
+    activity?: { hub?: HealthHubTarget; headline: string; detail: string }
   ) => void;
+  // Cross-account live notifications
+  notifications: CoupleNotification[];
+  unreadNotificationCount: number;
+  liveAlertBanner: CoupleNotification | null;
+  dismissLiveAlertBanner: () => void;
+  markNotificationsRead: (ids?: string[]) => void;
+  browserNotifPermission: NotificationPermission | 'unsupported';
+  requestBrowserNotifications: () => Promise<void>;
   // Settings & Data
   setAnniversaryDate: (isoDate: string) => void;
   exportBackupJson: () => string;
@@ -191,10 +220,20 @@ function loadInitialTheme(): ThemeMode {
 }
 
 export function SpaceProvider({ children }: { children: React.ReactNode }) {
+  const { user, getIdToken } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [view, setView] = useState<AppView>('home');
   const [roomSubTab, setRoomSubTab] = useState<RoomSubTab>('study');
+  const [healthHub, setHealthHub] = useState<HealthHubTarget>('period');
   const [state, setState] = useState<SharedSpaceState>(loadInitialState);
+
+  // Live couple notifications & browser alerts
+  const [notifications, setNotifications] = useState<CoupleNotification[]>([]);
+  const [liveAlertBanner, setLiveAlertBanner] = useState<CoupleNotification | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
 
   // Study timer state shared between Home & Study Room
   const [studyMode, setStudyMode] = useState<'pomodoro' | 'deep' | 'custom'>('pomodoro');
@@ -214,8 +253,66 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  const activePartner: PartnerName = theme === 'light' ? 'Syasya' : 'Yousef';
-  const peerPartner: PartnerName = theme === 'light' ? 'Yousef' : 'Syasya';
+  const identity = resolveEffectivePartner({
+    email: user?.email,
+    displayName: user?.displayName,
+    isGuest: user?.isGuest,
+    theme,
+  });
+  const activePartner: PartnerName = identity.partner;
+  const peerPartner: PartnerName = identity.peer;
+  const isPartnerLocked = identity.lockedByAccount;
+
+  const activePartnerRef = useRef<PartnerName>(activePartner);
+  activePartnerRef.current = activePartner;
+  const healthHubRef = useRef<HealthHubTarget>(healthHub);
+  healthHubRef.current = healthHub;
+  const stateRef = useRef<SharedSpaceState>(state);
+  stateRef.current = state;
+
+  const unreadNotificationCount = countUnreadNotifications(notifications, activePartner);
+
+  const dismissLiveAlertBanner = useCallback(() => {
+    setLiveAlertBanner(null);
+    if (bannerTimerRef.current) {
+      window.clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerPartnerAlertBanner = useCallback((notif: CoupleNotification) => {
+    setLiveAlertBanner(notif);
+    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => {
+      setLiveAlertBanner(null);
+      bannerTimerRef.current = null;
+    }, 9000);
+    ambientAudio.playChime();
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(notif.headline, {
+          body: notif.detail,
+          tag: notif.id,
+        });
+      } catch {
+        // Ignore browser notification errors in sandboxed iframes
+      }
+    }
+  }, []);
+
+  const requestBrowserNotifications = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setBrowserNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setBrowserNotifPermission(result);
+    } catch {
+      // Ignore permission request failure
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -284,6 +381,142 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       channelRef.current?.close();
     };
   }, []);
+
+  // Cross-account / cross-device real-time sync via /api/couple/state + /ws/couple
+  useEffect(() => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let reconnectAttempt = 0;
+
+    const applyRemoteHealth = (incomingHealth: SharedHealthState) => {
+      const seed = createSeedState();
+      const mergedHealth = mergeHealthState(incomingHealth, seed.health);
+      setState((prev) => {
+        const next = { ...prev, health: mergedHealth };
+        persistState(next);
+        return next;
+      });
+    };
+
+    const hydrateFromServer = async () => {
+      const token = await getIdToken().catch(() => null);
+      if (cancelled) return;
+      const res = await fetchCoupleSpaceState({ partner: activePartner, token });
+      if (cancelled || !res?.snapshot) return;
+      if (res.snapshot.health) {
+        applyRemoteHealth(res.snapshot.health);
+      }
+      if (Array.isArray(res.snapshot.notifications)) {
+        setNotifications((prev) => mergeNotificationLists(prev, res.snapshot.notifications));
+      }
+      if (Array.isArray(res.snapshot.notes)) {
+        dispatchRemoteNotesSync(res.snapshot.notes);
+      }
+    };
+
+    const connectWebSocket = async () => {
+      if (cancelled || typeof WebSocket === 'undefined') return;
+      const token = await getIdToken().catch(() => null);
+      if (cancelled) return;
+      try {
+        const url = buildCoupleWebSocketUrl(activePartner, token);
+        const socket = new WebSocket(url);
+        ws = socket;
+
+        socket.onopen = () => {
+          reconnectAttempt = 0;
+          if (pingTimer) window.clearInterval(pingTimer);
+          pingTimer = window.setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'PING' }));
+            }
+          }, 25_000);
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(String(event.data)) as CoupleRemoteSyncEvent;
+            if (msg.type === 'COUPLE_INIT' && msg.snapshot) {
+              if (msg.snapshot.health) applyRemoteHealth(msg.snapshot.health);
+              if (Array.isArray(msg.snapshot.notifications)) {
+                setNotifications((prev) => mergeNotificationLists(prev, msg.snapshot.notifications));
+              }
+              if (Array.isArray(msg.snapshot.notes)) {
+                dispatchRemoteNotesSync(msg.snapshot.notes);
+              }
+            } else if (msg.type === 'COUPLE_NOTES_SYNC' && Array.isArray(msg.notes)) {
+              dispatchRemoteNotesSync(msg.notes);
+            } else if (msg.type === 'COUPLE_HEALTH_SYNC' && msg.health) {
+              applyRemoteHealth(msg.health);
+            } else if (msg.type === 'COUPLE_NOTIFICATION' && msg.notification) {
+              if (Array.isArray(msg.notifications)) {
+                setNotifications((prev) => mergeNotificationLists(prev, msg.notifications));
+              } else {
+                setNotifications((prev) => mergeNotificationLists(prev, [msg.notification]));
+              }
+              if (msg.notification.actor !== activePartnerRef.current) {
+                triggerPartnerAlertBanner(msg.notification);
+                if (msg.notification.category === 'health') {
+                  setState((prev) => {
+                    const entry: ActivityUpdate = {
+                      id: `act_${msg.notification.id}`,
+                      actor: msg.notification.actor,
+                      headline: msg.notification.headline,
+                      detail: msg.notification.detail,
+                      timestamp: msg.notification.createdAt,
+                      targetView: 'health',
+                    };
+                    if (prev.activities.some((a) => a.id === entry.id)) return prev;
+                    const next = { ...prev, activities: [entry, ...prev.activities].slice(0, 20) };
+                    persistState(next);
+                    return next;
+                  });
+                }
+              }
+            } else if (msg.type === 'COUPLE_NOTIFICATIONS_SYNC' && Array.isArray(msg.notifications)) {
+              setNotifications(msg.notifications);
+            }
+          } catch {
+            // Ignore malformed sync frames
+          }
+        };
+
+        socket.onclose = () => {
+          if (pingTimer) {
+            window.clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (cancelled) return;
+          reconnectAttempt += 1;
+          const delay = Math.min(8000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt, 5)));
+          reconnectTimer = window.setTimeout(() => {
+            void connectWebSocket();
+          }, delay);
+        };
+
+        socket.onerror = () => {
+          socket.close();
+        };
+      } catch {
+        // Ignore transient WS setup errors
+      }
+    };
+
+    void hydrateFromServer();
+    void connectWebSocket();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (pingTimer) window.clearInterval(pingTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, [activePartner, user?.uid, getIdToken, persistState, triggerPartnerAlertBanner]);
 
   // Global Cmd/Ctrl+K shortcut for search
   useEffect(() => {
@@ -364,6 +597,25 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     setRoomSubTab(tab);
     setView('rooms');
   }, []);
+
+  const openHealthHub = useCallback((hub: HealthHubTarget) => {
+    setHealthHub(hub);
+    setView('health');
+  }, []);
+
+  const markNotificationsRead = useCallback(
+    (ids?: string[]) => {
+      setNotifications((prev) => markNotificationsReadForPartner(prev, activePartner, ids));
+      void (async () => {
+        const token = await getIdToken().catch(() => null);
+        const res = await markCoupleNotificationsReadRemote(ids, { partner: activePartner, token });
+        if (res?.notifications) {
+          setNotifications(res.notifications);
+        }
+      })();
+    },
+    [activePartner, getIdToken]
+  );
 
   // Tasks mutations
   const toggleTask = useCallback(
@@ -677,21 +929,41 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     showToast('Scratchpad cleared');
   }, [activePartner, commitState, showToast]);
 
-  // Health & Care mutations
+  // Health & Care mutations — every change syncs across accounts and alerts both partners
   const updateHealth = useCallback(
     (
       updater: (prev: SharedHealthState) => SharedHealthState,
-      activity?: { headline: string; detail: string }
+      activity?: { hub?: HealthHubTarget; headline: string; detail: string }
     ) => {
+      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      const hub: HealthHubTarget = activity?.hub ?? healthHubRef.current;
+      const headline =
+        activity?.headline?.trim() ||
+        `${emoji} ${activePartner} updated ${hub === 'cancer' ? 'Cancer Care' : 'Period & Cycle'}`;
+      const detail =
+        activity?.detail?.trim() ||
+        'Shared Health & Care data was updated.';
+
+      const nextHealth = updater(stateRef.current.health);
       commitState((prev) => ({
         ...prev,
-        health: updater(prev.health),
-        activities: activity
-          ? pushActivity(prev, activePartner, activity.headline, activity.detail, 'health')
-          : prev.activities,
+        health: nextHealth,
+        activities: pushActivity(prev, activePartner, headline, detail, 'health'),
       }));
+
+      void (async () => {
+        const token = await getIdToken().catch(() => null);
+        const res = await syncCoupleHealthRemote(
+          nextHealth,
+          { hub, headline, detail },
+          { partner: activePartner, token }
+        );
+        if (res?.notifications) {
+          setNotifications((prev) => mergeNotificationLists(prev, res.notifications!));
+        }
+      })();
     },
-    [activePartner, commitState]
+    [activePartner, commitState, getIdToken]
   );
 
   const setAnniversaryDate = useCallback(
@@ -764,12 +1036,16 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         theme,
         activePartner,
         peerPartner,
+        isPartnerLocked,
         setThemeMode,
         view,
         setView,
         roomSubTab,
         setRoomSubTab,
         openRooms,
+        healthHub,
+        setHealthHub,
+        openHealthHub,
         state,
         toggleTask,
         addTask,
@@ -802,6 +1078,13 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         updateScratchpad,
         clearScratchpad,
         updateHealth,
+        notifications,
+        unreadNotificationCount,
+        liveAlertBanner,
+        dismissLiveAlertBanner,
+        markNotificationsRead,
+        browserNotifPermission,
+        requestBrowserNotifications,
         setAnniversaryDate,
         exportBackupJson,
         importBackupJson,

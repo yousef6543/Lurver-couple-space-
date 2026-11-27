@@ -163,7 +163,7 @@ export function DeepPlannerModal() {
             type="submit"
             disabled={loading || !query.trim()}
             className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full font-bold text-sm disabled:opacity-50"
-            style={{ background: 'var(--acc)', color: 'var(--card)' }}
+            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             <span>{loading ? 'Thinking deeply…' : 'Plan together'}</span>

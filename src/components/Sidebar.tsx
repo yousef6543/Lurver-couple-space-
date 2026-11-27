@@ -29,8 +29,7 @@ export function Sidebar() {
 
   return (
     <aside
-      className="lg:sticky lg:top-0 lg:h-screen flex flex-col px-4 py-3.5 lg:px-[22px] lg:pt-[34px] lg:pb-[92px] border-b lg:border-b-0 lg:border-r"
-      style={{ background: 'var(--side)', borderColor: 'var(--line)' }}
+      className="glass-bar mx-2.5 mt-2.5 rounded-[24px] lg:mx-0 lg:mt-0 lg:rounded-none lg:border-y-0 lg:border-l-0 lg:sticky lg:top-0 lg:h-screen flex flex-col px-4 py-3.5 lg:px-[22px] lg:pt-[34px] lg:pb-[104px]"
     >
       <div className="flex items-center justify-between lg:block">
         <div>
@@ -48,7 +47,7 @@ export function Sidebar() {
 
       <nav
         aria-label="Primary navigation"
-        className="flex lg:flex-col gap-1 lg:gap-1.5 mt-3 lg:mt-14 overflow-x-auto lg:overflow-visible pb-1 lg:pb-0 -mx-1 px-1 lg:mx-0 lg:px-0"
+        className="flex lg:flex-col gap-1 lg:gap-1.5 mt-3 lg:mt-14 overflow-x-auto lg:overflow-visible pb-0.5 lg:pb-0 -mx-1 px-1 lg:mx-0 lg:px-0"
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = view === id;
@@ -58,10 +57,12 @@ export function Sidebar() {
               type="button"
               onClick={() => setView(id)}
               aria-current={active ? 'page' : undefined}
-              className="flex items-center gap-1.5 lg:gap-3.5 px-3 py-2 lg:px-[18px] lg:py-[14px] rounded-[16px] lg:rounded-[18px] text-[13px] lg:text-[16px] font-semibold text-left whitespace-nowrap shrink-0 transition-colors"
+              className="flex items-center gap-1.5 lg:gap-3.5 px-2.5 py-1.5 lg:px-[18px] lg:py-[13px] rounded-full lg:rounded-[18px] text-[12.5px] lg:text-[15px] font-semibold text-left whitespace-nowrap shrink-0 transition-all border"
               style={{
                 background: active ? 'var(--soft)' : 'transparent',
-                color: active ? 'var(--acc)' : 'var(--ink)',
+                color: active ? 'var(--ink)' : 'var(--ink)',
+                borderColor: active ? 'var(--line)' : 'transparent',
+                boxShadow: active ? 'inset 0 1px 0 rgba(255,255,255,0.28)' : 'none',
               }}
             >
               <Icon className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" />

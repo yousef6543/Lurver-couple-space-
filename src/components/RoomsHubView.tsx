@@ -282,7 +282,7 @@ export function RoomsHubView() {
                     className="px-4 py-2 rounded-full text-xs font-bold"
                     style={{
                       background: ambientTrack === id ? 'var(--acc)' : 'var(--card)',
-                      color: ambientTrack === id ? 'var(--card)' : 'var(--ink)',
+                      color: ambientTrack === id ? 'var(--acc-ink)' : 'var(--ink)',
                     }}
                   >
                     {label}

@@ -20,6 +20,7 @@ import {
   OVERLAY_NOTE_MAX_TEXT,
   OVERLAY_NOTE_THEMES,
   canEditOverlayNote,
+  getNoteLayoutForPartner,
   getOverlayThemeMeta,
   type OverlayMediaItem,
   type OverlayNote,
@@ -80,10 +81,11 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
     };
   }, []);
 
-  const currentX = dragPos ? dragPos.x : note.x;
-  const currentY = dragPos ? dragPos.y : note.y;
-  const currentW = resizeDims ? resizeDims.width : note.width;
-  const currentH = resizeDims ? resizeDims.height : note.height;
+  const layout = getNoteLayoutForPartner(note, activePartner);
+  const currentX = dragPos ? dragPos.x : layout.x;
+  const currentY = dragPos ? dragPos.y : layout.y;
+  const currentW = resizeDims ? resizeDims.width : layout.width;
+  const currentH = resizeDims ? resizeDims.height : layout.height;
 
   // Pointer drag handlers
   const handleDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -94,8 +96,8 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
     dragOriginRef.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startX: note.x,
-      startY: note.y,
+      startX: layout.x,
+      startY: layout.y,
     };
   };
 
@@ -133,8 +135,8 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
     resizeOriginRef.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startW: note.width,
-      startH: note.height,
+      startW: layout.width,
+      startH: layout.height,
     };
   };
 
@@ -261,7 +263,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         top: `${currentY}px`,
         width: `${currentW}px`,
         height: `${currentH}px`,
-        zIndex: 40 + note.zIndex,
+        zIndex: 40 + layout.zIndex,
       }}
     >
       {/* Uploaded Stationery Frame Backdrop */}

@@ -10,9 +10,11 @@ import {
   clampNotePosition,
   clampNoteSize,
   createOverlayNote,
+  getNoteLayoutForPartner,
   getNoteVisibilityForPartner,
   isSafeMediaDataUrl,
   sanitizeDownloadFilename,
+  setOverlayNoteLayoutForPartner,
   setOverlayNoteVisibility,
   validateMediaUpload,
   type OverlayMediaItem,
@@ -61,6 +63,35 @@ describe('Global Overlay Notes Domain Logic', () => {
 
     const readForSyasya = setOverlayNoteVisibility(hiddenForSyasya, 'Syasya', 'read');
     assert.equal(getNoteVisibilityForPartner(readForSyasya, 'Syasya'), 'read');
+  });
+
+  it('keeps recipient move/resize layout isolated from author layout and note content', () => {
+    const note = createOverlayNote({
+      author: 'Yousef',
+      theme: 'cactus',
+      text: 'Drink water love',
+      x: 100,
+      y: 120,
+      width: 340,
+      height: 360,
+      now: 1000,
+    });
+
+    const movedBySyasya = setOverlayNoteLayoutForPartner(note, 'Syasya', {
+      x: 520,
+      y: 260,
+      width: 400,
+      height: 410,
+    });
+
+    const syasyaLayout = getNoteLayoutForPartner(movedBySyasya, 'Syasya');
+    const yousefLayout = getNoteLayoutForPartner(movedBySyasya, 'Yousef');
+
+    assert.equal(syasyaLayout.x, 520);
+    assert.equal(syasyaLayout.width, 400);
+    assert.equal(yousefLayout.x, 100);
+    assert.equal(yousefLayout.width, 340);
+    assert.equal(movedBySyasya.text, 'Drink water love');
   });
 
   it('clamps note position and resize dimensions safely within viewport bounds', () => {

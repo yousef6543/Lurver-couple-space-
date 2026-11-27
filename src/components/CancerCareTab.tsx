@@ -115,13 +115,21 @@ export function CancerCareTab() {
 
   const handleSwapRoles = () => {
     const nextPatient: PartnerName = patientPartner === 'Syasya' ? 'Yousef' : 'Syasya';
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        patientPartner: nextPatient,
-      },
-    }));
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          patientPartner: nextPatient,
+        },
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} updated care roles`,
+        detail: `${nextPatient} (Patient) · ${patientPartner} (Caregiver)`,
+      }
+    );
     showToast(`Care roles updated: ${nextPatient} (Patient) · ${patientPartner} (Caregiver)`);
   };
 
@@ -139,6 +147,7 @@ export function CancerCareTab() {
         },
       }),
       {
+        hub: 'cancer',
         headline: `${emoji} ${activePartner} updated care check-in`,
         detail: meta.label,
       }
@@ -147,18 +156,24 @@ export function CancerCareTab() {
   };
 
   const handleAdjustHydration = (delta: number) => {
-    updateHealth((prev) => {
-      const base = prev.cancerCare.hydrationTodayDate === todayIso ? prev.cancerCare.hydrationTodayCount : 0;
-      const next = Math.max(0, Math.min(20, base + delta));
-      return {
+    const next = Math.max(0, Math.min(20, todayHydration + delta));
+    if (next === todayHydration) return;
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
         ...prev,
         cancerCare: {
           ...prev.cancerCare,
           hydrationTodayDate: todayIso,
           hydrationTodayCount: next,
         },
-      };
-    });
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} updated hydration`,
+        detail: `${next} of ${care.hydrationGoalGlasses} glasses today`,
+      }
+    );
   };
 
   const handlePostSupportMessage = (text: string) => {
@@ -183,6 +198,7 @@ export function CancerCareTab() {
         },
       }),
       {
+        hub: 'cancer',
         headline: `${emoji} ${activePartner} sent a care note`,
         detail: trimmed.slice(0, 72),
       }
@@ -228,6 +244,7 @@ export function CancerCareTab() {
         },
       }),
       {
+        hub: 'cancer',
         headline: `${emoji} ${activePartner} logged a daily care check-in`,
         detail: `Energy ${energyLevel}/5 · Pain ${painLevel}/10 · Nausea ${nauseaLevel}/5`,
       }
@@ -239,37 +256,56 @@ export function CancerCareTab() {
   };
 
   const handleToggleMedication = (medId: string) => {
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        medications: prev.cancerCare.medications.map((m) =>
-          m.id === medId ? toggleMedicationTakenForDate(m, todayIso) : m
-        ),
-      },
-    }));
+    const target = care.medications.find((m) => m.id === medId);
+    const wasTaken = target?.takenDates.includes(todayIso) ?? false;
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          medications: prev.cancerCare.medications.map((m) =>
+            m.id === medId ? toggleMedicationTakenForDate(m, todayIso) : m
+          ),
+        },
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} ${wasTaken ? 'unchecked' : 'marked taken'} ${target?.name || 'medication'}`,
+        detail: `${target?.scheduleTime || 'Today'} in Medications`,
+      }
+    );
   };
 
   const handleAddMedication = (e: React.FormEvent) => {
     e.preventDefault();
     if (!medName.trim()) return;
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        medications: [
-          ...prev.cancerCare.medications,
-          {
-            id: `cmed_${Date.now().toString(36)}`,
-            name: medName.trim(),
-            dosage: medDosage.trim() || 'As prescribed',
-            scheduleTime: medTime.trim() || 'Daily',
-            purpose: medPurpose.trim() || 'Treatment support',
-            takenDates: [],
-          },
-        ],
-      },
-    }));
+    const trimmedName = medName.trim();
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          medications: [
+            ...prev.cancerCare.medications,
+            {
+              id: `cmed_${Date.now().toString(36)}`,
+              name: trimmedName,
+              dosage: medDosage.trim() || 'As prescribed',
+              scheduleTime: medTime.trim() || 'Daily',
+              purpose: medPurpose.trim() || 'Treatment support',
+              takenDates: [],
+            },
+          ],
+        },
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} added medication “${trimmedName}”`,
+        detail: `${medTime.trim() || 'Daily'} · ${medDosage.trim() || 'As prescribed'}`,
+      }
+    );
     setMedName('');
     setMedDosage('');
     setMedPurpose('');
@@ -280,24 +316,33 @@ export function CancerCareTab() {
   const handleAddAppointment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!apptTitle.trim() || !apptDate) return;
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        appointments: [
-          ...prev.cancerCare.appointments,
-          {
-            id: `capp_${Date.now().toString(36)}`,
-            title: apptTitle.trim(),
-            category: apptCategory,
-            date: apptDate,
-            time: apptTime.trim() || 'TBD',
-            location: apptLocation.trim() || 'Treatment center',
-            notes: apptNotes.trim(),
-          },
-        ].sort((a, b) => a.date.localeCompare(b.date)),
-      },
-    }));
+    const trimmedTitle = apptTitle.trim();
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          appointments: [
+            ...prev.cancerCare.appointments,
+            {
+              id: `capp_${Date.now().toString(36)}`,
+              title: trimmedTitle,
+              category: apptCategory,
+              date: apptDate,
+              time: apptTime.trim() || 'TBD',
+              location: apptLocation.trim() || 'Treatment center',
+              notes: apptNotes.trim(),
+            },
+          ].sort((a, b) => a.date.localeCompare(b.date)),
+        },
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} scheduled “${trimmedTitle}”`,
+        detail: `${formatShortDate(apptDate)} · ${apptTime.trim() || 'TBD'}`,
+      }
+    );
     setApptTitle('');
     setApptLocation('');
     setApptNotes('');
@@ -320,39 +365,55 @@ export function CancerCareTab() {
     e.preventDefault();
     const trimmed = questionDraft.trim();
     if (!trimmed) return;
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        doctorQuestions: [
-          {
-            id: `cdq_${Date.now().toString(36)}`,
-            question: trimmed,
-            addedBy: activePartner,
-            answered: false,
-          },
-          ...prev.cancerCare.doctorQuestions,
-        ],
-      },
-    }));
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          doctorQuestions: [
+            {
+              id: `cdq_${Date.now().toString(36)}`,
+              question: trimmed,
+              addedBy: activePartner,
+              answered: false,
+            },
+            ...prev.cancerCare.doctorQuestions,
+          ],
+        },
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} added a doctor question`,
+        detail: trimmed.slice(0, 90),
+      }
+    );
     setQuestionDraft('');
     showToast('Question added for next visit');
   };
 
   const handleSaveCareTeam = (e: React.FormEvent) => {
     e.preventDefault();
-    updateHealth((prev) => ({
-      ...prev,
-      cancerCare: {
-        ...prev.cancerCare,
-        careTeam: {
-          oncologist: teamDraft.oncologist.trim() || 'Add oncologist name & clinic',
-          nurseLine: teamDraft.nurseLine.trim() || 'Add 24h oncology nurse number',
-          hospital: teamDraft.hospital.trim() || 'Add treatment center / ward',
-          pharmacy: teamDraft.pharmacy.trim() || 'Add specialty pharmacy',
+    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    updateHealth(
+      (prev) => ({
+        ...prev,
+        cancerCare: {
+          ...prev.cancerCare,
+          careTeam: {
+            oncologist: teamDraft.oncologist.trim() || 'Add oncologist name & clinic',
+            nurseLine: teamDraft.nurseLine.trim() || 'Add 24h oncology nurse number',
+            hospital: teamDraft.hospital.trim() || 'Add treatment center / ward',
+            pharmacy: teamDraft.pharmacy.trim() || 'Add specialty pharmacy',
+          },
         },
-      },
-    }));
+      }),
+      {
+        hub: 'cancer',
+        headline: `${emoji} ${activePartner} updated Care Team contacts`,
+        detail: teamDraft.oncologist.trim() || 'Oncology clinic & nurse line updated',
+      }
+    );
     setEditingTeam(false);
     showToast('Care team contacts saved');
   };
@@ -364,17 +425,14 @@ export function CancerCareTab() {
     <div className="space-y-5">
       {/* Role Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div
-          className="inline-flex items-center gap-1 p-1 rounded-[18px] border self-start"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
-        >
+        <div className="glass-pill inline-flex items-center gap-1 p-1 rounded-full self-start">
           <button
             type="button"
             onClick={() => setRoleView('patient')}
-            className="px-3.5 py-2 rounded-[14px] text-xs font-bold transition-colors min-h-[38px]"
+            className="px-4 py-2 rounded-full text-xs font-bold transition-all min-h-[38px]"
             style={{
               background: roleView === 'patient' ? 'var(--acc)' : 'transparent',
-              color: roleView === 'patient' ? 'var(--card)' : 'var(--mut)',
+              color: roleView === 'patient' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             Patient Check-In ({patientPartner})
@@ -382,10 +440,10 @@ export function CancerCareTab() {
           <button
             type="button"
             onClick={() => setRoleView('caregiver')}
-            className="px-3.5 py-2 rounded-[14px] text-xs font-bold transition-colors min-h-[38px]"
+            className="px-4 py-2 rounded-full text-xs font-bold transition-all min-h-[38px]"
             style={{
               background: roleView === 'caregiver' ? 'var(--acc)' : 'transparent',
-              color: roleView === 'caregiver' ? 'var(--card)' : 'var(--mut)',
+              color: roleView === 'caregiver' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             Caregiver Support ({caregiverPartner})
@@ -395,8 +453,8 @@ export function CancerCareTab() {
         <button
           type="button"
           onClick={handleSwapRoles}
-          className="px-3.5 py-2 rounded-[14px] border text-xs font-bold self-start sm:self-auto min-h-[38px]"
-          style={{ background: 'var(--card)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+          className="glass-pill px-4 py-2 rounded-full text-xs font-bold self-start sm:self-auto min-h-[38px]"
+          style={{ color: 'var(--ink)' }}
         >
           Swap Patient / Caregiver roles
         </button>
@@ -443,7 +501,7 @@ export function CancerCareTab() {
                   style={{
                     background: active ? 'var(--acc)' : 'var(--card)',
                     borderColor: active ? 'var(--acc)' : 'var(--line)',
-                    color: active ? 'var(--card)' : 'var(--ink)',
+                    color: active ? 'var(--acc-ink)' : 'var(--ink)',
                   }}
                 >
                   <span>{sig.label}</span>
@@ -521,7 +579,7 @@ export function CancerCareTab() {
             <button
               type="submit"
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-[14px] text-xs font-bold min-h-[42px] shrink-0"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               <Send className="w-3.5 h-3.5" />
               <span>Send</span>
@@ -576,7 +634,7 @@ export function CancerCareTab() {
                   onClick={() => handleAdjustHydration(1)}
                   aria-label="Add hydration glass"
                   className="w-10 h-10 rounded-[12px] font-bold"
-                  style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   +
                 </button>
@@ -719,7 +777,7 @@ export function CancerCareTab() {
             <button
               type="submit"
               className="w-full py-2.5 px-4 rounded-[14px] text-xs font-extrabold min-h-[42px]"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               Save Daily Symptom Check-In
             </button>
@@ -746,13 +804,20 @@ export function CancerCareTab() {
                       <button
                         type="button"
                         onClick={() =>
-                          updateHealth((prev) => ({
-                            ...prev,
-                            cancerCare: {
-                              ...prev.cancerCare,
-                              symptomLogs: prev.cancerCare.symptomLogs.filter((s) => s.id !== log.id),
-                            },
-                          }))
+                          updateHealth(
+                            (prev) => ({
+                              ...prev,
+                              cancerCare: {
+                                ...prev.cancerCare,
+                                symptomLogs: prev.cancerCare.symptomLogs.filter((s) => s.id !== log.id),
+                              },
+                            }),
+                            {
+                              hub: 'cancer',
+                              headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a symptom log`,
+                              detail: `Entry from ${formatShortDate(log.date)}`,
+                            }
+                          )
                         }
                         aria-label={`Delete symptom log from ${log.date}`}
                         className="p-1"
@@ -855,7 +920,7 @@ export function CancerCareTab() {
                 <button
                   type="submit"
                   className="px-4 py-1.5 rounded-[10px] text-xs font-bold"
-                  style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   Save Med
                 </button>
@@ -899,13 +964,20 @@ export function CancerCareTab() {
                   <button
                     type="button"
                     onClick={() =>
-                      updateHealth((prev) => ({
-                        ...prev,
-                        cancerCare: {
-                          ...prev.cancerCare,
-                          medications: prev.cancerCare.medications.filter((m) => m.id !== med.id),
-                        },
-                      }))
+                      updateHealth(
+                        (prev) => ({
+                          ...prev,
+                          cancerCare: {
+                            ...prev.cancerCare,
+                            medications: prev.cancerCare.medications.filter((m) => m.id !== med.id),
+                          },
+                        }),
+                        {
+                          hub: 'cancer',
+                          headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed medication “${med.name}”`,
+                          detail: 'Updated daily medication schedule',
+                        }
+                      )
                     }
                     aria-label={`Delete ${med.name}`}
                     className="p-2 rounded-[10px]"
@@ -1017,7 +1089,7 @@ export function CancerCareTab() {
                 <button
                   type="submit"
                   className="px-4 py-1.5 rounded-[10px] text-xs font-bold"
-                  style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   Save Visit
                 </button>
@@ -1046,13 +1118,20 @@ export function CancerCareTab() {
                   <button
                     type="button"
                     onClick={() =>
-                      updateHealth((prev) => ({
-                        ...prev,
-                        cancerCare: {
-                          ...prev.cancerCare,
-                          appointments: prev.cancerCare.appointments.filter((a) => a.id !== appt.id),
-                        },
-                      }))
+                      updateHealth(
+                        (prev) => ({
+                          ...prev,
+                          cancerCare: {
+                            ...prev.cancerCare,
+                            appointments: prev.cancerCare.appointments.filter((a) => a.id !== appt.id),
+                          },
+                        }),
+                        {
+                          hub: 'cancer',
+                          headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed visit “${appt.title}”`,
+                          detail: `${formatShortDate(appt.date)} · ${appt.time}`,
+                        }
+                      )
                     }
                     aria-label={`Delete appointment ${appt.title}`}
                     className="p-1.5"
@@ -1103,7 +1182,7 @@ export function CancerCareTab() {
             <button
               type="submit"
               className="px-4 py-2.5 rounded-[14px] text-xs font-bold min-h-[42px] shrink-0"
-              style={{ background: 'var(--acc)', color: 'var(--card)' }}
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
               Add
             </button>
@@ -1119,15 +1198,22 @@ export function CancerCareTab() {
                 <button
                   type="button"
                   onClick={() =>
-                    updateHealth((prev) => ({
-                      ...prev,
-                      cancerCare: {
-                        ...prev.cancerCare,
-                        doctorQuestions: prev.cancerCare.doctorQuestions.map((q) =>
-                          q.id === dq.id ? { ...q, answered: !q.answered } : q
-                        ),
-                      },
-                    }))
+                    updateHealth(
+                      (prev) => ({
+                        ...prev,
+                        cancerCare: {
+                          ...prev.cancerCare,
+                          doctorQuestions: prev.cancerCare.doctorQuestions.map((q) =>
+                            q.id === dq.id ? { ...q, answered: !q.answered } : q
+                          ),
+                        },
+                      }),
+                      {
+                        hub: 'cancer',
+                        headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} marked doctor question ${dq.answered ? 'open' : 'answered'}`,
+                        detail: dq.question.slice(0, 90),
+                      }
+                    )
                   }
                   aria-pressed={dq.answered}
                   aria-label={`Mark question "${dq.question}" as ${dq.answered ? 'unanswered' : 'answered'}`}
@@ -1155,13 +1241,20 @@ export function CancerCareTab() {
                 <button
                   type="button"
                   onClick={() =>
-                    updateHealth((prev) => ({
-                      ...prev,
-                      cancerCare: {
-                        ...prev.cancerCare,
-                        doctorQuestions: prev.cancerCare.doctorQuestions.filter((q) => q.id !== dq.id),
-                      },
-                    }))
+                    updateHealth(
+                      (prev) => ({
+                        ...prev,
+                        cancerCare: {
+                          ...prev.cancerCare,
+                          doctorQuestions: prev.cancerCare.doctorQuestions.filter((q) => q.id !== dq.id),
+                        },
+                      }),
+                      {
+                        hub: 'cancer',
+                        headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a doctor question`,
+                        detail: dq.question.slice(0, 90),
+                      }
+                    )
                   }
                   aria-label={`Delete question "${dq.question}"`}
                   className="p-1.5"
@@ -1224,7 +1317,7 @@ export function CancerCareTab() {
               <button
                 type="submit"
                 className="w-full py-2.5 rounded-[14px] text-xs font-extrabold min-h-[42px]"
-                style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
               >
                 Save Care Team Contacts
               </button>

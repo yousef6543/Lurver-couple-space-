@@ -182,7 +182,7 @@ export function MemoriesView() {
               <button
                 type="submit"
                 className="px-6 py-2.5 rounded-full font-bold text-sm"
-                style={{ background: 'var(--acc)', color: 'var(--card)' }}
+                style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
               >
                 Save memory
               </button>
