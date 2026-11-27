@@ -1,5 +1,5 @@
 import React from 'react';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { SpaceProvider, useSpace } from './context/SpaceContext';
 import { MusicRoomProvider } from './context/MusicRoomContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -19,6 +19,8 @@ import { PersistentMusicBar } from './components/PersistentMusicBar';
 import { OverlayNotesProvider } from './context/OverlayNotesContext';
 import { OverlayNotesLayer } from './components/OverlayNotesLayer';
 import { LiveNotificationBanner } from './components/LiveNotificationBanner';
+import { AuthGateView } from './components/AuthGateView';
+import { PairingGateView } from './components/PairingGateView';
 
 function AppShell() {
   const { view, toastMessage } = useSpace();
@@ -67,6 +69,35 @@ function AppShell() {
   );
 }
 
+function AuthenticatedAppGate() {
+  const { user, loading, pairStatus, pairingDismissedForSession } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="relative min-h-screen w-full flex items-center justify-center p-6">
+        <div className="space-bg" aria-hidden="true" />
+        <div className="surface-card relative z-10 px-7 py-5 text-center">
+          <p className="text-sm font-extrabold" style={{ color: 'var(--ink)' }}>
+            Loading your private space…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Strict mandatory login gate: unauthenticated visitors cannot access any part of the website.
+  if (!user || user.isGuest) {
+    return <AuthGateView />;
+  }
+
+  // Show 1-to-1 partner pairing screen until paired (or dismissed for current session while waiting).
+  if (pairStatus && !pairStatus.paired && !pairingDismissedForSession) {
+    return <PairingGateView />;
+  }
+
+  return <AppShell />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -74,7 +105,7 @@ export default function App() {
         <SpaceProvider>
           <MusicRoomProvider>
             <OverlayNotesProvider>
-              <AppShell />
+              <AuthenticatedAppGate />
             </OverlayNotesProvider>
           </MusicRoomProvider>
         </SpaceProvider>

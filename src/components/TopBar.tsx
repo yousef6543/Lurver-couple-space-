@@ -4,8 +4,8 @@ import {
   BellRing,
   CheckCheck,
   ChevronDown,
+  HeartHandshake,
   Lock,
-  LogIn,
   LogOut,
   Search,
   Settings,
@@ -19,7 +19,8 @@ import { formatScratchpadTimestamp, getGreeting } from '../utils/spaceLogic';
 export function TopBar({ subtitle }: { subtitle?: string }) {
   const {
     activePartner,
-    isPartnerLocked,
+    activeDisplayName,
+    pairedPartnerName,
     theme,
     setThemeMode,
     setSearchOpen,
@@ -34,7 +35,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
     state,
     setView,
   } = useSpace();
-  const { user, signInWithGoogle, logout } = useAuth();
+  const { user, pairStatus, reopenPairingScreen, logout } = useAuth();
   const { setTrayOpen } = useOverlayNotes();
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -60,12 +61,16 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
     return () => document.removeEventListener('click', onDocClick);
   }, []);
 
+  const defaultHeading = pairStatus?.paired
+    ? `${getGreeting(now)}, ${activeDisplayName} & ${pairedPartnerName}`
+    : `${getGreeting(now)}, ${activeDisplayName}`;
+
   return (
     <header className="relative z-50 flex flex-wrap items-start justify-between gap-4 text-white [text-shadow:0_1px_14px_rgba(0,0,0,0.32)]">
       <div>
         <small className="text-[15px] sm:text-[16px] font-medium block">{formattedDate}</small>
         <h1 className="text-[26px] sm:text-[34px] lg:text-[42px] font-extrabold tracking-[-0.02em] leading-[1.1] mt-1.5">
-          {subtitle || `${getGreeting(now)}, Syasya & Yousef`}
+          {subtitle || defaultHeading}
         </h1>
       </div>
 
@@ -130,9 +135,9 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
           }}
           className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-1.5 rounded-full font-semibold text-sm sm:text-[15px] bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
-          <span>{activePartner}</span>
-          {isPartnerLocked && <Lock className="w-3 h-3 opacity-80" aria-hidden="true" />}
-          <ChevronDown className="w-4 h-4" />
+          <span className="max-w-[120px] truncate">{activeDisplayName}</span>
+          <Lock className="w-3 h-3 opacity-85 shrink-0" aria-hidden="true" />
+          <ChevronDown className="w-4 h-4 shrink-0" />
         </button>
 
         {/* Notifications & Activity Popover */}
@@ -250,29 +255,48 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
           </div>
         )}
 
-        {/* User / Theme Switcher & Account Menu */}
+        {/* Locked Account & Appearance Menu (NO partner account switching) */}
         {menuOpen && (
           <div
-            className="glass-popover absolute right-0 top-12 min-w-[235px] rounded-[22px] p-1.5 z-[60] text-left [text-shadow:none]"
+            data-testid="topbar-account-menu"
+            className="glass-popover absolute right-0 top-12 min-w-[255px] rounded-[22px] p-2 z-[60] text-left [text-shadow:none]"
             style={{ color: 'var(--ink)' }}
           >
-            {isPartnerLocked && (
-              <div
-                className="px-3 py-2 mb-1 rounded-xl border text-xs"
-                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+            <div
+              className="px-3 py-2.5 mb-1.5 rounded-2xl border text-xs space-y-1"
+              style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+            >
+              <p className="font-extrabold flex items-center gap-1.5">
+                <Lock className="w-3 h-3 shrink-0" style={{ color: 'var(--acc)' }} />
+                <span className="truncate">{activeDisplayName}</span>
+              </p>
+              <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
+                {user?.email || 'Private account locked'}
+              </p>
+              <p className="text-[11px] font-bold pt-1 border-t" style={{ borderColor: 'var(--line)', color: 'var(--acc)' }}>
+                {pairStatus?.paired && pairStatus.partner
+                  ? `Paired 1-to-1 with ${pairStatus.partner.displayName}`
+                  : 'Not paired with a partner yet'}
+              </p>
+            </div>
+
+            {!pairStatus?.paired && (
+              <button
+                type="button"
+                onClick={() => {
+                  reopenPairingScreen();
+                  setMenuOpen(false);
+                }}
+                className="flex items-center gap-2 w-full px-3.5 py-2.5 mb-1 rounded-xl text-left text-sm font-bold transition-colors"
+                style={{ background: 'var(--soft)', color: 'var(--acc)' }}
               >
-                <p className="font-extrabold flex items-center gap-1.5">
-                  <Lock className="w-3 h-3" style={{ color: 'var(--acc)' }} />
-                  <span>Signed in as {activePartner}</span>
-                </p>
-                <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--mut)' }}>
-                  {user?.email || 'Account identity locked'}
-                </p>
-              </div>
+                <HeartHandshake className="w-4 h-4 shrink-0" />
+                <span>Pair with partner (1-to-1)</span>
+              </button>
             )}
 
             <p className="px-3 pt-1.5 pb-1 text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-              {isPartnerLocked ? 'Appearance theme' : 'Switch partner / theme'}
+              Appearance theme
             </p>
             <button
               type="button"
@@ -280,9 +304,9 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('light');
                 setMenuOpen(false);
               }}
-              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              <span>{isPartnerLocked ? '☀️ Light theme' : '🍓 Syasya (Light)'}</span>
+              <span>☀️ Light theme</span>
               {theme === 'light' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
             </button>
             <button
@@ -291,39 +315,13 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('dark');
                 setMenuOpen(false);
               }}
-              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              <span>{isPartnerLocked ? '🌙 Dark theme' : '🌵 Yousef (Dark)'}</span>
+              <span>🌙 Dark theme</span>
               {theme === 'dark' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
             </button>
 
             <div className="my-1.5 border-t" style={{ borderColor: 'var(--line)' }} />
-
-            {user ? (
-              <button
-                type="button"
-                onClick={() => {
-                  void logout();
-                  setMenuOpen(false);
-                }}
-                className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>{user.isGuest ? 'Exit guest mode' : 'Sign out Google'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  void signInWithGoogle();
-                  setMenuOpen(false);
-                }}
-                className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>Sign in with Google</span>
-              </button>
-            )}
 
             <button
               type="button"
@@ -334,7 +332,20 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
               className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
             >
               <Settings className="w-4 h-4" />
-              <span>Space settings & backup</span>
+              <span>Pairing, settings &amp; backup</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="topbar-signout-btn"
+              onClick={() => {
+                void logout();
+                setMenuOpen(false);
+              }}
+              className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign out</span>
             </button>
           </div>
         )}

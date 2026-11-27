@@ -5,6 +5,7 @@ import {
   Clock,
   Gem,
   Heart,
+  HeartHandshake,
   HeartPulse,
   Home,
   MessageSquare,
@@ -24,8 +25,12 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: React.ComponentType<{
 ];
 
 export function Sidebar() {
-  const { view, setView } = useSpace();
-  const { user } = useAuth();
+  const { view, setView, activeDisplayName, pairedPartnerName } = useSpace();
+  const { user, pairStatus, reopenPairingScreen } = useAuth();
+
+  const brandTitle = pairStatus?.paired
+    ? `${activeDisplayName} × ${pairedPartnerName}`
+    : `${activeDisplayName}’s Space`;
 
   return (
     <aside
@@ -33,14 +38,14 @@ export function Sidebar() {
     >
       <div className="flex items-center justify-between lg:block">
         <div>
-          <strong className="block text-[20px] lg:text-[22px] font-extrabold tracking-tight leading-tight">
-            Syasya × Yousef
+          <strong className="block text-[20px] lg:text-[22px] font-extrabold tracking-tight leading-tight truncate">
+            {brandTitle}
           </strong>
           <small
             className="block text-[11px] lg:text-[12px] tracking-[0.08em] uppercase font-semibold"
             style={{ color: 'var(--mut)' }}
           >
-            Your shared space
+            {pairStatus?.paired ? '1-to-1 Paired Space' : 'Waiting to pair'}
           </small>
         </div>
       </div>
@@ -60,7 +65,7 @@ export function Sidebar() {
               className="flex items-center gap-1.5 lg:gap-3.5 px-2.5 py-1.5 lg:px-[18px] lg:py-[13px] rounded-full lg:rounded-[18px] text-[12.5px] lg:text-[15px] font-semibold text-left whitespace-nowrap shrink-0 transition-all border"
               style={{
                 background: active ? 'var(--soft)' : 'transparent',
-                color: active ? 'var(--ink)' : 'var(--ink)',
+                color: 'var(--ink)',
                 borderColor: active ? 'var(--line)' : 'transparent',
                 boxShadow: active ? 'inset 0 1px 0 rgba(255,255,255,0.28)' : 'none',
               }}
@@ -73,20 +78,32 @@ export function Sidebar() {
       </nav>
 
       <div
-        className="hidden lg:grid gap-3 mt-auto pt-[18px] border-t text-sm font-medium"
+        className="hidden lg:grid gap-2.5 mt-auto pt-[18px] border-t text-sm font-medium"
         style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
       >
         <div className="flex items-center gap-2.5">
-          <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: 'var(--ok)' }} />
-          <span>Syasya · online</span>
+          <span className="w-2.5 h-2.5 rounded-full inline-block shrink-0" style={{ background: 'var(--ok)' }} />
+          <span className="truncate">{activeDisplayName} · signed in</span>
         </div>
-        <div className="flex items-center gap-2.5">
-          <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: 'var(--ok)' }} />
-          <span>Yousef · online</span>
-        </div>
-        {user && (
+        {pairStatus?.paired && pairStatus.partner ? (
+          <div className="flex items-center gap-2.5">
+            <span className="w-2.5 h-2.5 rounded-full inline-block shrink-0" style={{ background: 'var(--acc)' }} />
+            <span className="truncate">{pairStatus.partner.displayName} · paired</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={reopenPairingScreen}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-extrabold border transition-colors"
+            style={{ background: 'var(--soft)', borderColor: 'var(--line)', color: 'var(--acc)' }}
+          >
+            <HeartHandshake className="w-3.5 h-3.5 shrink-0" />
+            <span>Pair 1-to-1 with partner</span>
+          </button>
+        )}
+        {user?.email && (
           <div className="pt-2 border-t text-xs truncate" style={{ borderColor: 'var(--line)' }}>
-            {user.isGuest ? 'Guest' : 'Google'}: {user.displayName || user.email}
+            {user.email}
           </div>
         )}
       </div>

@@ -108,6 +108,7 @@ export interface OverlayNoteLayout {
 export interface OverlayNote {
   id: string;
   author: PartnerName;
+  authorUid?: string;
   theme: OverlayNoteThemeId;
   text: string;
   media: OverlayMediaItem[];
@@ -130,7 +131,14 @@ export function getDefaultThemeForPartner(partner: PartnerName): OverlayNoteThem
   return partner === 'Yousef' ? 'cactus' : 'strawberry';
 }
 
-export function canEditOverlayNote(note: Pick<OverlayNote, 'author'>, activePartner: PartnerName): boolean {
+export function canEditOverlayNote(
+  note: Pick<OverlayNote, 'author' | 'authorUid'>,
+  activePartner: PartnerName,
+  activeUid?: string | null
+): boolean {
+  if (note.authorUid && activeUid) {
+    return note.authorUid === activeUid;
+  }
   return note.author === activePartner;
 }
 

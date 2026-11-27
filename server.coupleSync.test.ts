@@ -79,6 +79,25 @@ describe('Cross-Account Floating Notes Permissions & Live Health & Care Notifica
         resolve();
       });
     });
+
+    // Hydrate both accounts and link them 1-to-1 before testing shared couple sync
+    const meSyasya = await (
+      await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+        headers: { Authorization: 'Bearer tok-syasya' },
+      })
+    ).json();
+    await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+      headers: { Authorization: 'Bearer tok-yousef' },
+    });
+    const pairRes = await fetch(`http://127.0.0.1:${port}/api/pair/connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-yousef',
+      },
+      body: JSON.stringify({ partnerCode: meSyasya.user.pairCode }),
+    });
+    assert.equal(pairRes.status, 200);
   });
 
   after(async () => {

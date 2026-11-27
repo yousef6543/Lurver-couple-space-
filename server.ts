@@ -26,7 +26,6 @@ import {
   canEditOverlayNote,
   clampNotePosition,
   clampNoteSize,
-  createStarterOverlayNotes,
   isSafeMediaDataUrl,
   setOverlayNoteLayoutForPartner,
   setOverlayNoteVisibility,
@@ -45,6 +44,16 @@ import {
 } from './src/utils/coupleSyncLogic.ts';
 import { resolvePartnerFromAccount } from './src/utils/partnerIdentity.ts';
 import type { PartnerName } from './src/utils/spaceLogic.ts';
+import {
+  evaluatePairRequest,
+  generatePairCode,
+  normalizeEmail,
+  normalizePairCode,
+  validateRegistrationInput,
+  type PairStatusPayload,
+  type PublicAccountProfile,
+  type StoredPairRecord,
+} from './src/utils/pairingLogic.ts';
 
 // -----------------------------------------------------------------------------
 // Config & Firebase Project Verification (No IAM required; uses Google X.509)
@@ -154,12 +163,104 @@ export function verifyGuestSessionToken(token: string): VerifiedUser {
   };
 }
 
+const ACCOUNT_TOKEN_SECRET =
+  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const ACCOUNT_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
+
+function hashAccountPassword(password: string): { salt: string; hash: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyAccountPassword(password: string, salt: string, expectedHashHex: string): boolean {
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHashHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function createAccountSessionToken(user: {
+  uid: string;
+  email: string;
+  displayName: string;
+}): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    iat: nowSec,
+    exp: nowSec + ACCOUNT_SESSION_TTL_SEC,
+  };
+  const payloadB64 = encodeBase64Url(JSON.stringify(payload));
+  const sig = crypto
+    .createHmac('sha256', ACCOUNT_TOKEN_SECRET)
+    .update(`acct.${payloadB64}`)
+    .digest();
+  return `acct.${payloadB64}.${encodeBase64Url(sig)}`;
+}
+
+export function verifyAccountSessionToken(token: string): VerifiedUser {
+  if (!token || typeof token !== 'string' || !token.startsWith('acct.')) {
+    throw new Error('Invalid account session token');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'acct') {
+    throw new Error('Malformed account session token');
+  }
+  const [, payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', ACCOUNT_TOKEN_SECRET)
+    .update(`acct.${payloadB64}`)
+    .digest();
+  const providedSig = decodeBase64Url(sigB64);
+  if (
+    providedSig.length !== expectedSig.length ||
+    !crypto.timingSafeEqual(providedSig, expectedSig)
+  ) {
+    throw new Error('Invalid account session signature');
+  }
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8')) as {
+    uid?: string;
+    email?: string;
+    displayName?: string;
+    exp?: number;
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.uid || typeof payload.uid !== 'string') {
+    throw new Error('Invalid account identity');
+  }
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Account session expired. Please sign in again.');
+  }
+  const stored = accountsByUid.get(payload.uid);
+  if (!stored) {
+    throw new Error('Account session is no longer valid. Please sign in again.');
+  }
+  return {
+    uid: stored.uid,
+    email: stored.email,
+    displayName: stored.displayName,
+    photoURL: stored.photoURL || '',
+    emailVerified: true,
+    isGuest: false,
+  };
+}
+
 export async function verifyAuthToken(token: string): Promise<VerifiedUser> {
   if (!token || typeof token !== 'string') {
     throw new Error('Missing authentication token');
   }
   if (token.startsWith('guest.')) {
     return verifyGuestSessionToken(token);
+  }
+  if (token.startsWith('acct.')) {
+    return verifyAccountSessionToken(token);
   }
   return verifyFirebaseIdToken(token);
 }
@@ -314,69 +415,232 @@ function schedulePersistRoomsToDisk() {
 loadPersistedRoomsFromDisk();
 
 // -----------------------------------------------------------------------------
-// Authoritative Couple Space Sync Hub (Overlay Notes + Health & Care + Alerts)
+// Authoritative Accounts, Strict 1-to-1 Pairing & Isolated Couple Spaces
 // -----------------------------------------------------------------------------
 const COUPLE_PERSIST_DIR = path.resolve('.couple-space-data');
-const COUPLE_PERSIST_FILE = path.join(COUPLE_PERSIST_DIR, 'couple-state.json');
+const ACCOUNTS_PERSIST_FILE = path.join(COUPLE_PERSIST_DIR, 'accounts.json');
+const PAIRS_PERSIST_FILE = path.join(COUPLE_PERSIST_DIR, 'pairs.json');
+const SPACES_PERSIST_FILE = path.join(COUPLE_PERSIST_DIR, 'couple-spaces.json');
+
+interface StoredAccountRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+  pairCode: string;
+  pairedWithUid: string | null;
+  pairId: string | null;
+  partnerSlot: PartnerName;
+  provider: 'password' | 'google';
+  passwordSalt?: string;
+  passwordHash?: string;
+  createdAt: number;
+}
+
+const accountsByUid = new Map<string, StoredAccountRecord>();
+const uidByEmail = new Map<string, string>();
+const uidByPairCode = new Map<string, string>();
+const pairsById = new Map<string, StoredPairRecord>();
+const coupleSpacesByKey = new Map<string, CoupleSpaceSyncSnapshot>();
 
 function createInitialCoupleSpaceState(): CoupleSpaceSyncSnapshot {
   const now = Date.now();
   return {
     version: 1,
-    notes: createStarterOverlayNotes(now),
+    notes: [],
     health: createSeedHealthState(new Date(now)),
     notifications: [],
     updatedAt: now,
   };
 }
 
-let coupleState: CoupleSpaceSyncSnapshot = createInitialCoupleSpaceState();
+function getSpaceKeyForAccount(account: StoredAccountRecord): string {
+  return account.pairId || `solo_${account.uid}`;
+}
 
-function loadPersistedCoupleStateFromDisk() {
+function getOrCreateCoupleSpace(spaceKey: string): CoupleSpaceSyncSnapshot {
+  const existing = coupleSpacesByKey.get(spaceKey);
+  if (existing) return existing;
+  const created = createInitialCoupleSpaceState();
+  coupleSpacesByKey.set(spaceKey, created);
+  return created;
+}
+
+function generateUniquePairCode(): string {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const bytes = crypto.randomBytes(8);
+    const code = generatePairCode((i) => bytes[i]);
+    if (!uidByPairCode.has(code)) return code;
+  }
+  return `P${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`.slice(0, 9);
+}
+
+function toPublicAccount(account: StoredAccountRecord): PublicAccountProfile {
+  return {
+    uid: account.uid,
+    email: account.email,
+    displayName: account.displayName,
+    photoURL: account.photoURL,
+    pairCode: account.pairCode,
+    pairedWithUid: account.pairedWithUid,
+    pairId: account.pairId,
+    partnerSlot: account.partnerSlot,
+    provider: account.provider,
+    createdAt: account.createdAt,
+  };
+}
+
+function buildPairStatus(account: StoredAccountRecord): PairStatusPayload {
+  const pairRecord = account.pairId ? pairsById.get(account.pairId) || null : null;
+  const partnerAccount =
+    account.pairedWithUid ? accountsByUid.get(account.pairedWithUid) || null : null;
+  return {
+    paired: Boolean(account.pairId && partnerAccount),
+    pairId: partnerAccount ? account.pairId : null,
+    pairCode: account.pairCode,
+    partnerSlot: account.partnerSlot,
+    partner: partnerAccount
+      ? {
+          uid: partnerAccount.uid,
+          email: partnerAccount.email,
+          displayName: partnerAccount.displayName,
+          photoURL: partnerAccount.photoURL,
+          partnerSlot: partnerAccount.partnerSlot,
+        }
+      : null,
+    pairedAt: pairRecord?.pairedAt ?? null,
+  };
+}
+
+function ensureAccountForVerifiedUser(verified: VerifiedUser): StoredAccountRecord {
+  const existing = accountsByUid.get(verified.uid);
+  if (existing) {
+    let changed = false;
+    if (verified.displayName && existing.displayName !== verified.displayName && existing.provider === 'google') {
+      existing.displayName = verified.displayName;
+      changed = true;
+    }
+    if (verified.photoURL && existing.photoURL !== verified.photoURL) {
+      existing.photoURL = verified.photoURL;
+      changed = true;
+    }
+    if (changed) schedulePersistCoupleDataToDisk();
+    return existing;
+  }
+
+  const normalizedEmail = normalizeEmail(verified.email || `${verified.uid}@google.local`);
+  const existingByEmailUid = uidByEmail.get(normalizedEmail);
+  if (existingByEmailUid) {
+    const byEmail = accountsByUid.get(existingByEmailUid);
+    if (byEmail) return byEmail;
+  }
+
+  const pairCode = generateUniquePairCode();
+  const partnerSlot: PartnerName =
+    resolvePartnerFromAccount(normalizedEmail, verified.displayName) ?? 'Syasya';
+  const created: StoredAccountRecord = {
+    uid: verified.uid,
+    email: normalizedEmail,
+    displayName: (verified.displayName || normalizedEmail.split('@')[0] || 'Member').slice(0, 40),
+    photoURL: verified.photoURL || null,
+    pairCode,
+    pairedWithUid: null,
+    pairId: null,
+    partnerSlot,
+    provider: 'google',
+    createdAt: Date.now(),
+  };
+  accountsByUid.set(created.uid, created);
+  uidByEmail.set(created.email, created.uid);
+  uidByPairCode.set(created.pairCode, created.uid);
+  schedulePersistCoupleDataToDisk();
+  return created;
+}
+
+function loadPersistedCoupleDataFromDisk() {
   if (!SHOULD_PERSIST_ROOMS) return;
   try {
-    if (!fs.existsSync(COUPLE_PERSIST_FILE)) return;
-    const raw = JSON.parse(fs.readFileSync(COUPLE_PERSIST_FILE, 'utf8')) as Partial<CoupleSpaceSyncSnapshot>;
-    const seed = createInitialCoupleSpaceState();
-    coupleState = {
-      version: typeof raw.version === 'number' && raw.version >= 1 ? raw.version : 1,
-      notes: Array.isArray(raw.notes) ? raw.notes : seed.notes,
-      health: raw.health && typeof raw.health === 'object' ? raw.health : seed.health,
-      notifications: Array.isArray(raw.notifications)
-        ? raw.notifications.slice(0, MAX_COUPLE_NOTIFICATIONS)
-        : [],
-      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
-    };
+    if (fs.existsSync(ACCOUNTS_PERSIST_FILE)) {
+      const rawAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_PERSIST_FILE, 'utf8')) as StoredAccountRecord[];
+      if (Array.isArray(rawAccounts)) {
+        for (const acc of rawAccounts) {
+          if (!acc?.uid || !acc?.email || !acc?.pairCode) continue;
+          accountsByUid.set(acc.uid, acc);
+          uidByEmail.set(normalizeEmail(acc.email), acc.uid);
+          uidByPairCode.set(normalizePairCode(acc.pairCode), acc.uid);
+        }
+      }
+    }
+    if (fs.existsSync(PAIRS_PERSIST_FILE)) {
+      const rawPairs = JSON.parse(fs.readFileSync(PAIRS_PERSIST_FILE, 'utf8')) as StoredPairRecord[];
+      if (Array.isArray(rawPairs)) {
+        for (const pair of rawPairs) {
+          if (!pair?.pairId || !Array.isArray(pair.memberUids)) continue;
+          pairsById.set(pair.pairId, pair);
+        }
+      }
+    }
+    if (fs.existsSync(SPACES_PERSIST_FILE)) {
+      const rawSpaces = JSON.parse(
+        fs.readFileSync(SPACES_PERSIST_FILE, 'utf8')
+      ) as Record<string, Partial<CoupleSpaceSyncSnapshot>>;
+      if (rawSpaces && typeof rawSpaces === 'object') {
+        for (const [spaceKey, snap] of Object.entries(rawSpaces)) {
+          const seed = createInitialCoupleSpaceState();
+          coupleSpacesByKey.set(spaceKey, {
+            version: typeof snap.version === 'number' && snap.version >= 1 ? snap.version : 1,
+            notes: Array.isArray(snap.notes) ? snap.notes : [],
+            health: snap.health && typeof snap.health === 'object' ? snap.health : seed.health,
+            notifications: Array.isArray(snap.notifications)
+              ? snap.notifications.slice(0, MAX_COUPLE_NOTIFICATIONS)
+              : [],
+            updatedAt: typeof snap.updatedAt === 'number' ? snap.updatedAt : Date.now(),
+          });
+        }
+      }
+    }
   } catch (err) {
-    console.warn('Could not load persisted couple space state:', err);
+    console.warn('Could not load persisted couple account data:', err);
   }
 }
 
 let couplePersistTimer: NodeJS.Timeout | null = null;
-function schedulePersistCoupleStateToDisk() {
+function schedulePersistCoupleDataToDisk() {
   if (!SHOULD_PERSIST_ROOMS) return;
   if (couplePersistTimer) clearTimeout(couplePersistTimer);
   couplePersistTimer = setTimeout(() => {
     couplePersistTimer = null;
     try {
       fs.mkdirSync(COUPLE_PERSIST_DIR, { recursive: true });
-      const tmp = `${COUPLE_PERSIST_FILE}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(coupleState), 'utf8');
-      fs.renameSync(tmp, COUPLE_PERSIST_FILE);
+      const writeAtomic = (target: string, data: unknown) => {
+        const tmp = `${target}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+        fs.renameSync(tmp, target);
+      };
+      writeAtomic(ACCOUNTS_PERSIST_FILE, Array.from(accountsByUid.values()));
+      writeAtomic(PAIRS_PERSIST_FILE, Array.from(pairsById.values()));
+      writeAtomic(SPACES_PERSIST_FILE, Object.fromEntries(coupleSpacesByKey.entries()));
     } catch (err) {
-      console.warn('Could not persist couple space state to disk:', err);
+      console.warn('Could not persist couple account data to disk:', err);
     }
   }, 150);
 }
 
-loadPersistedCoupleStateFromDisk();
+loadPersistedCoupleDataFromDisk();
 
 export function resetCoupleSpaceForTest() {
-  coupleState = createInitialCoupleSpaceState();
+  accountsByUid.clear();
+  uidByEmail.clear();
+  uidByPairCode.clear();
+  pairsById.clear();
+  coupleSpacesByKey.clear();
 }
 
 interface CoupleSocketClient {
   ws: WebSocket;
+  uid: string;
+  pairId: string | null;
+  spaceKey: string;
   partner: PartnerName;
   lockedByAccount: boolean;
   connectedAt: number;
@@ -384,11 +648,50 @@ interface CoupleSocketClient {
 
 const coupleSockets = new Set<CoupleSocketClient>();
 
-function broadcastCoupleEvent(payloadObj: Record<string, unknown>) {
+function broadcastCoupleEvent(spaceKey: string, payloadObj: Record<string, unknown>) {
   const raw = JSON.stringify({ ...payloadObj, serverNow: Date.now() });
   for (const client of coupleSockets) {
-    if (client.ws.readyState === WebSocket.OPEN) {
+    if (client.spaceKey === spaceKey && client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(raw);
+    }
+  }
+}
+
+function broadcastPairUpdateToUid(uid: string) {
+  const acc = accountsByUid.get(uid);
+  if (!acc) return;
+  const nextSpaceKey = getSpaceKeyForAccount(acc);
+  const snapshot = getOrCreateCoupleSpace(nextSpaceKey);
+  const pairStatus = buildPairStatus(acc);
+  const publicUser = toPublicAccount(acc);
+  const now = Date.now();
+
+  for (const client of coupleSockets) {
+    if (client.uid !== uid) continue;
+    client.pairId = acc.pairId;
+    client.spaceKey = nextSpaceKey;
+    client.partner = acc.partnerSlot;
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(
+        JSON.stringify({
+          type: 'PAIR_UPDATED',
+          user: publicUser,
+          pairStatus,
+          partner: acc.partnerSlot,
+          serverNow: now,
+        })
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'COUPLE_INIT',
+          partner: acc.partnerSlot,
+          lockedByAccount: true,
+          user: publicUser,
+          pairStatus,
+          snapshot,
+          serverNow: now,
+        })
+      );
     }
   }
 }
@@ -414,30 +717,35 @@ function sanitizeIncomingMediaList(raw: unknown): OverlayMediaItem[] {
   return valid;
 }
 
-async function resolveCouplePartnerFromRequest(
+async function authenticateCoupleAccount(
   req: Request,
+  res: Response,
   tokenVerifier: (token: string) => Promise<VerifiedUser>
-): Promise<{ partner: PartnerName; lockedByAccount: boolean }> {
+): Promise<StoredAccountRecord | null> {
   const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token) {
-      try {
-        const verified = await tokenVerifier(token);
-        if (!verified.isGuest) {
-          const fromAccount = resolvePartnerFromAccount(verified.email, verified.displayName);
-          if (fromAccount) {
-            return { partner: fromAccount, lockedByAccount: true };
-          }
-        }
-      } catch {
-        // Invalid token falls through to header fallback for guest/no-account preview
-      }
-    }
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sign in required to access your private couple space.' });
+    return null;
   }
-  const rawHeader = String(req.headers['x-partner'] || '').trim();
-  const partner: PartnerName = rawHeader === 'Yousef' ? 'Yousef' : 'Syasya';
-  return { partner, lockedByAccount: false };
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Sign in required.' });
+    return null;
+  }
+  try {
+    const verified = await tokenVerifier(token);
+    if (verified.isGuest) {
+      res.status(403).json({
+        error: 'Guest sessions cannot access private couple accounts. Please sign in with your account.',
+      });
+      return null;
+    }
+    return ensureAccountForVerifiedUser(verified);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Invalid or expired authentication token.';
+    res.status(401).json({ error: message });
+    return null;
+  }
 }
 
 interface SocketClient {
@@ -612,7 +920,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     res.json({ serverNow: Date.now() });
   });
 
-  // Guest session issuance (server-signed HMAC token, stored only in client memory)
+  // Guest session issuance (kept strictly for legacy music room API tests; rejected by couple/pair endpoints)
   app.post('/api/auth/guest', (req: Request, res: Response) => {
     const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
     const session = createGuestSessionToken(rawName);
@@ -625,6 +933,241 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
         photoURL: null,
         isGuest: true,
       },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Account Auth (Email + Password) & Strict 1-to-1 Couple Pairing Endpoints
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      displayName?: string;
+      email?: string;
+      password?: string;
+    };
+    const check = validateRegistrationInput({
+      displayName: String(body.displayName || ''),
+      email: String(body.email || ''),
+      password: String(body.password || ''),
+    });
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+
+    if (uidByEmail.has(check.email)) {
+      res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+      return;
+    }
+
+    const { salt, hash } = hashAccountPassword(String(body.password));
+    const uid = `usr_${crypto.randomBytes(10).toString('hex')}`;
+    const pairCode = generateUniquePairCode();
+    const partnerSlot: PartnerName =
+      resolvePartnerFromAccount(check.email, check.displayName) ?? 'Syasya';
+
+    const account: StoredAccountRecord = {
+      uid,
+      email: check.email,
+      displayName: check.displayName,
+      photoURL: null,
+      pairCode,
+      pairedWithUid: null,
+      pairId: null,
+      partnerSlot,
+      provider: 'password',
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: Date.now(),
+    };
+
+    accountsByUid.set(account.uid, account);
+    uidByEmail.set(account.email, account.uid);
+    uidByPairCode.set(account.pairCode, account.uid);
+    schedulePersistCoupleDataToDisk();
+
+    const token = createAccountSessionToken(account);
+    res.status(201).json({
+      token,
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
+    });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { email?: string; password?: string };
+    const email = normalizeEmail(String(body.email || ''));
+    const password = String(body.password || '');
+    if (!email || !password) {
+      res.status(400).json({ error: 'Please enter your email and password.' });
+      return;
+    }
+
+    const uid = uidByEmail.get(email);
+    const account = uid ? accountsByUid.get(uid) : null;
+    if (
+      !account ||
+      account.provider !== 'password' ||
+      !account.passwordSalt ||
+      !account.passwordHash ||
+      !verifyAccountPassword(password, account.passwordSalt, account.passwordHash)
+    ) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const token = createAccountSessionToken(account);
+    res.json({
+      token,
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
+    });
+  });
+
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    res.json({
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
+    });
+  });
+
+  app.get('/api/pair/status', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    res.json({
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
+    });
+  });
+
+  app.post('/api/pair/connect', async (req: Request, res: Response) => {
+    const caller = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!caller) return;
+
+    const body = (req.body || {}) as {
+      partnerCode?: string;
+      partnerEmail?: string;
+      target?: string;
+    };
+    const rawLookup = String(body.partnerCode || body.partnerEmail || body.target || '').trim();
+    if (!rawLookup) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        error: 'Enter your partner’s pairing code or email address.',
+      });
+      return;
+    }
+
+    let targetUid: string | undefined;
+    if (rawLookup.includes('@')) {
+      targetUid = uidByEmail.get(normalizeEmail(rawLookup));
+    } else {
+      targetUid = uidByPairCode.get(normalizePairCode(rawLookup));
+    }
+    const target = targetUid ? accountsByUid.get(targetUid) || null : null;
+
+    const evaluation = evaluatePairRequest({ caller, target });
+    if (!evaluation.ok) {
+      res.status(evaluation.status).json({
+        code: evaluation.code,
+        error: evaluation.error,
+      });
+      return;
+    }
+
+    // Atomically link both accounts 1-to-1
+    const callerSlot = evaluation.slotsByUid[caller.uid];
+    const targetSlot = evaluation.slotsByUid[target!.uid];
+    const prevCallerSpaceKey = getSpaceKeyForAccount(caller);
+    const prevTargetSpaceKey = getSpaceKeyForAccount(target!);
+
+    caller.pairId = evaluation.pairId;
+    caller.pairedWithUid = target!.uid;
+    caller.partnerSlot = callerSlot;
+
+    target!.pairId = evaluation.pairId;
+    target!.pairedWithUid = caller.uid;
+    target!.partnerSlot = targetSlot;
+
+    pairsById.set(evaluation.pairId, {
+      pairId: evaluation.pairId,
+      memberUids: [caller.uid, target!.uid],
+      slotsByUid: evaluation.slotsByUid,
+      pairedAt: evaluation.pairedAt,
+    });
+
+    // Create or merge shared pair space from any solo notes the two users already wrote
+    const pairSpace = getOrCreateCoupleSpace(evaluation.pairId);
+    const soloCaller = coupleSpacesByKey.get(prevCallerSpaceKey);
+    const soloTarget = coupleSpacesByKey.get(prevTargetSpaceKey);
+    const mergedNotesMap = new Map<string, OverlayNote>();
+    for (const n of pairSpace.notes) mergedNotesMap.set(n.id, n);
+    for (const n of soloCaller?.notes || []) {
+      mergedNotesMap.set(n.id, {
+        ...n,
+        author: n.authorUid === caller.uid ? callerSlot : n.author,
+      });
+    }
+    for (const n of soloTarget?.notes || []) {
+      mergedNotesMap.set(n.id, {
+        ...n,
+        author: n.authorUid === target!.uid ? targetSlot : n.author,
+      });
+    }
+    coupleSpacesByKey.set(evaluation.pairId, {
+      ...pairSpace,
+      version: pairSpace.version + 1,
+      notes: Array.from(mergedNotesMap.values()).slice(-40),
+      updatedAt: Date.now(),
+    });
+
+    schedulePersistCoupleDataToDisk();
+    broadcastPairUpdateToUid(caller.uid);
+    broadcastPairUpdateToUid(target!.uid);
+
+    res.json({
+      user: toPublicAccount(caller),
+      pairStatus: buildPairStatus(caller),
+    });
+  });
+
+  app.post('/api/pair/unpair', async (req: Request, res: Response) => {
+    const caller = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!caller) return;
+
+    if (!caller.pairId || !caller.pairedWithUid) {
+      res.json({
+        user: toPublicAccount(caller),
+        pairStatus: buildPairStatus(caller),
+      });
+      return;
+    }
+
+    const oldPairId = caller.pairId;
+    const partnerUid = caller.pairedWithUid;
+    const partnerAcc = accountsByUid.get(partnerUid);
+
+    caller.pairId = null;
+    caller.pairedWithUid = null;
+    if (partnerAcc && partnerAcc.pairedWithUid === caller.uid) {
+      partnerAcc.pairId = null;
+      partnerAcc.pairedWithUid = null;
+    }
+    pairsById.delete(oldPairId);
+    schedulePersistCoupleDataToDisk();
+
+    broadcastPairUpdateToUid(caller.uid);
+    if (partnerAcc) {
+      broadcastPairUpdateToUid(partnerAcc.uid);
+    }
+
+    res.json({
+      user: toPublicAccount(caller),
+      pairStatus: buildPairStatus(caller),
     });
   });
 
@@ -1423,20 +1966,30 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
   });
 
   // ---------------------------------------------------------------------------
-  // Authoritative Couple Space Endpoints (Cross-Account Notes + Health + Alerts)
+  // Authoritative Couple Space Endpoints (Authenticated + Per-Pair Isolated)
   // ---------------------------------------------------------------------------
   app.get('/api/couple/state', async (req, res) => {
-    const identity = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const space = getOrCreateCoupleSpace(spaceKey);
     res.json({
-      snapshot: coupleState,
-      partner: identity.partner,
-      lockedByAccount: identity.lockedByAccount,
+      snapshot: space,
+      partner: account.partnerSlot,
+      lockedByAccount: true,
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
       serverNow: Date.now(),
     });
   });
 
   app.post('/api/couple/notes', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const body = (req.body || {}) as Partial<OverlayNote>;
     const now = Date.now();
     const theme: OverlayNoteThemeId =
@@ -1451,10 +2004,11 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(body.id)
         ? body.id
         : `onote_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
-    const maxZ = coupleState.notes.reduce((m, n) => Math.max(m, n.zIndex), 10);
+    const maxZ = currentSpace.notes.reduce((m, n) => Math.max(m, n.zIndex), 10);
     const created: OverlayNote = {
       id,
-      author: partner, // Strictly enforced server-side from verified partner identity
+      author: partner,
+      authorUid: account.uid, // Cryptographically tied to verified caller account
       theme,
       text: typeof body.text === 'string' ? body.text.replace(/\r\n/g, '\n').slice(0, OVERLAY_NOTE_MAX_TEXT) : '',
       media: sanitizeIncomingMediaList(body.media),
@@ -1471,55 +2025,62 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       updatedAt: now,
     };
 
-    const deduped = coupleState.notes.filter((n) => n.id !== created.id);
+    const deduped = currentSpace.notes.filter((n) => n.id !== created.id);
     const emoji = partner === 'Syasya' ? '🍓' : '🌵';
+    const actorLabel = account.displayName || partner;
     const notif = createCoupleNotification({
       category: 'note',
       actor: partner,
-      headline: `${emoji} ${partner} left a new floating note`,
+      headline: `${emoji} ${actorLabel} left a new floating note`,
       detail: created.text.trim() ? created.text.trim().slice(0, 90) : 'Tap to read on your screen',
       now,
     });
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
       notes: [...deduped, created].slice(-40),
-      notifications: [notif, ...coupleState.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
+      notifications: [notif, ...currentSpace.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
       updatedAt: now,
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTES_SYNC',
-      notes: coupleState.notes,
-      version: coupleState.version,
+      notes: nextSpace.notes,
+      version: nextSpace.version,
     });
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTIFICATION',
       notification: notif,
-      notifications: coupleState.notifications,
-      version: coupleState.version,
+      notifications: nextSpace.notifications,
+      version: nextSpace.version,
     });
 
     res.status(201).json({
       note: created,
-      notes: coupleState.notes,
+      notes: nextSpace.notes,
       notification: notif,
-      version: coupleState.version,
+      version: nextSpace.version,
     });
   });
 
   // Author-only content edit (text, stationery theme, media attachments)
   app.patch('/api/couple/notes/:noteId', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const noteId = String(req.params.noteId || '').trim();
-    const existing = coupleState.notes.find((n) => n.id === noteId);
+    const existing = currentSpace.notes.find((n) => n.id === noteId);
     if (!existing) {
       res.status(404).json({ error: 'Note not found.' });
       return;
     }
-    if (!canEditOverlayNote(existing, partner)) {
+    if (!canEditOverlayNote(existing, partner, account.uid)) {
       res.status(403).json({ error: `Only ${existing.author} can edit this note.` });
       return;
     }
@@ -1531,35 +2092,41 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     if (Array.isArray(body.media)) patch.media = sanitizeIncomingMediaList(body.media);
 
     const now = Date.now();
-    const applied = applyOverlayNoteEdit(existing, partner, patch, now);
+    const applied = applyOverlayNoteEdit(existing, existing.author, patch, now);
     if (!applied.allowed) {
       res.status(403).json({ error: `Only ${existing.author} can edit this note.` });
       return;
     }
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
-      notes: coupleState.notes.map((n) => (n.id === noteId ? applied.updated : n)),
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      notes: currentSpace.notes.map((n) => (n.id === noteId ? applied.updated : n)),
       updatedAt: now,
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTES_SYNC',
-      notes: coupleState.notes,
-      version: coupleState.version,
+      notes: nextSpace.notes,
+      version: nextSpace.version,
     });
 
-    res.json({ note: applied.updated, notes: coupleState.notes, version: coupleState.version });
+    res.json({ note: applied.updated, notes: nextSpace.notes, version: nextSpace.version });
   });
 
   // Partner-specific state (move, resize, bringToFront, mark read / save for later / restore)
-  // Explicitly allowed for BOTH author and recipient, and NEVER modifies author content!
+  // Explicitly allowed for BOTH author and recipient in the same pair, and NEVER modifies author content!
   app.patch('/api/couple/notes/:noteId/partner-state', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const noteId = String(req.params.noteId || '').trim();
-    const existing = coupleState.notes.find((n) => n.id === noteId);
+    const existing = currentSpace.notes.find((n) => n.id === noteId);
     if (!existing) {
       res.status(404).json({ error: 'Note not found.' });
       return;
@@ -1594,57 +2161,69 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       });
     }
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
-      notes: coupleState.notes.map((n) => (n.id === noteId ? updated : n)),
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      notes: currentSpace.notes.map((n) => (n.id === noteId ? updated : n)),
       updatedAt: Date.now(),
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTES_SYNC',
-      notes: coupleState.notes,
-      version: coupleState.version,
+      notes: nextSpace.notes,
+      version: nextSpace.version,
     });
 
-    res.json({ note: updated, notes: coupleState.notes, version: coupleState.version });
+    res.json({ note: updated, notes: nextSpace.notes, version: nextSpace.version });
   });
 
   // Author-only delete
   app.delete('/api/couple/notes/:noteId', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const noteId = String(req.params.noteId || '').trim();
-    const existing = coupleState.notes.find((n) => n.id === noteId);
+    const existing = currentSpace.notes.find((n) => n.id === noteId);
     if (!existing) {
       res.status(404).json({ error: 'Note not found.' });
       return;
     }
-    if (!canEditOverlayNote(existing, partner)) {
+    if (!canEditOverlayNote(existing, partner, account.uid)) {
       res.status(403).json({ error: `Only ${existing.author} can delete this note.` });
       return;
     }
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
-      notes: coupleState.notes.filter((n) => n.id !== noteId),
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      notes: currentSpace.notes.filter((n) => n.id !== noteId),
       updatedAt: Date.now(),
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTES_SYNC',
-      notes: coupleState.notes,
-      version: coupleState.version,
+      notes: nextSpace.notes,
+      version: nextSpace.version,
     });
 
-    res.json({ ok: true, notes: coupleState.notes, version: coupleState.version });
+    res.json({ ok: true, notes: nextSpace.notes, version: nextSpace.version });
   });
 
   // Health & Care Live Sync + Partner Notifications for ANY change
   app.put('/api/couple/health', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const body = (req.body || {}) as {
       health?: SharedHealthState;
       change?: { hub?: HealthHubTarget; headline?: string; detail?: string };
@@ -1656,11 +2235,12 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
 
     const now = Date.now();
     const emoji = partner === 'Syasya' ? '🍓' : '🌵';
+    const actorLabel = account.displayName || partner;
     const hub: HealthHubTarget = body.change?.hub === 'cancer' ? 'cancer' : 'period';
     const fallbackHeadline =
       hub === 'cancer'
-        ? `${emoji} ${partner} updated Cancer Care & Support`
-        : `${emoji} ${partner} updated Period & Cycle`;
+        ? `${emoji} ${actorLabel} updated Cancer Care & Support`
+        : `${emoji} ${actorLabel} updated Period & Cycle`;
     const headline =
       typeof body.change?.headline === 'string' && body.change.headline.trim()
         ? body.change.headline.trim()
@@ -1679,55 +2259,62 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       now,
     });
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
       health: body.health,
-      notifications: [notif, ...coupleState.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
+      notifications: [notif, ...currentSpace.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
       updatedAt: now,
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_HEALTH_SYNC',
-      health: coupleState.health,
-      version: coupleState.version,
+      health: nextSpace.health,
+      version: nextSpace.version,
     });
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTIFICATION',
       notification: notif,
-      notifications: coupleState.notifications,
-      version: coupleState.version,
+      notifications: nextSpace.notifications,
+      version: nextSpace.version,
     });
 
     res.json({
-      health: coupleState.health,
+      health: nextSpace.health,
       notification: notif,
-      notifications: coupleState.notifications,
-      version: coupleState.version,
+      notifications: nextSpace.notifications,
+      version: nextSpace.version,
     });
   });
 
   app.post('/api/couple/notifications/read', async (req, res) => {
-    const { partner } = await resolveCouplePartnerFromRequest(req, tokenVerifier);
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const partner = account.partnerSlot;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
     const body = (req.body || {}) as { ids?: string[] };
     const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : undefined;
 
-    coupleState = {
-      ...coupleState,
-      version: coupleState.version + 1,
-      notifications: markNotificationsReadForPartner(coupleState.notifications, partner, ids),
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      notifications: markNotificationsReadForPartner(currentSpace.notifications, partner, ids),
       updatedAt: Date.now(),
     };
-    schedulePersistCoupleStateToDisk();
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent({
+    broadcastCoupleEvent(spaceKey, {
       type: 'COUPLE_NOTIFICATIONS_SYNC',
-      notifications: coupleState.notifications,
-      version: coupleState.version,
+      notifications: nextSpace.notifications,
+      version: nextSpace.version,
     });
 
-    res.json({ notifications: coupleState.notifications, version: coupleState.version });
+    res.json({ notifications: nextSpace.notifications, version: nextSpace.version });
   });
 
   return app;
@@ -1992,30 +2579,37 @@ export function attachCoupleWebSocketServer(
   wss.on('connection', async (ws, req) => {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
     const token = reqUrl.searchParams.get('token') || '';
-    const queryPartner = reqUrl.searchParams.get('partner') === 'Yousef' ? 'Yousef' : 'Syasya';
 
-    let partner: PartnerName = queryPartner;
-    let lockedByAccount = false;
-
-    if (token) {
-      try {
-        const verified = await tokenVerifier(token);
-        if (!verified.isGuest) {
-          const fromAccount = resolvePartnerFromAccount(verified.email, verified.displayName);
-          if (fromAccount) {
-            partner = fromAccount;
-            lockedByAccount = true;
-          }
-        }
-      } catch {
-        // Allow guest fallback on queryPartner
-      }
+    if (!token) {
+      ws.send(JSON.stringify({ type: 'ERROR', code: 'AUTH_REQUIRED', error: 'Sign in required.' }));
+      ws.close(4001, 'Authentication required');
+      return;
     }
 
+    let account: StoredAccountRecord;
+    try {
+      const verified = await tokenVerifier(token);
+      if (verified.isGuest) {
+        ws.send(JSON.stringify({ type: 'ERROR', code: 'GUEST_FORBIDDEN', error: 'Real account required.' }));
+        ws.close(4001, 'Real account required');
+        return;
+      }
+      account = ensureAccountForVerifiedUser(verified);
+    } catch {
+      ws.send(JSON.stringify({ type: 'ERROR', code: 'AUTH_INVALID', error: 'Invalid or expired session.' }));
+      ws.close(4001, 'Invalid session');
+      return;
+    }
+
+    const spaceKey = getSpaceKeyForAccount(account);
+    const snapshot = getOrCreateCoupleSpace(spaceKey);
     const client: CoupleSocketClient = {
       ws,
-      partner,
-      lockedByAccount,
+      uid: account.uid,
+      pairId: account.pairId,
+      spaceKey,
+      partner: account.partnerSlot,
+      lockedByAccount: true,
       connectedAt: Date.now(),
     };
     coupleSockets.add(client);
@@ -2023,9 +2617,11 @@ export function attachCoupleWebSocketServer(
     ws.send(
       JSON.stringify({
         type: 'COUPLE_INIT',
-        partner,
-        lockedByAccount,
-        snapshot: coupleState,
+        partner: account.partnerSlot,
+        lockedByAccount: true,
+        user: toPublicAccount(account),
+        pairStatus: buildPairStatus(account),
+        snapshot,
         serverNow: Date.now(),
       })
     );
@@ -2035,8 +2631,6 @@ export function attachCoupleWebSocketServer(
         const msg = JSON.parse(String(raw)) as Record<string, unknown>;
         if (msg.type === 'PING') {
           ws.send(JSON.stringify({ type: 'PONG', serverNow: Date.now() }));
-        } else if (msg.type === 'SET_PARTNER' && !client.lockedByAccount) {
-          client.partner = msg.partner === 'Yousef' ? 'Yousef' : 'Syasya';
         }
       } catch {
         // Ignore malformed frames

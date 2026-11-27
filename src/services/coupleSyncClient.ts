@@ -10,16 +10,14 @@ import type {
   CoupleSpaceSyncSnapshot,
   HealthHubTarget,
 } from '../utils/coupleSyncLogic';
+import type { PairStatusPayload, PublicAccountProfile } from '../utils/pairingLogic';
 
 export interface CoupleRequestAuth {
-  partner: PartnerName;
   token?: string | null;
 }
 
 function buildHeaders(auth: CoupleRequestAuth, includeJson = true): Record<string, string> {
-  const headers: Record<string, string> = {
-    'X-Partner': auth.partner,
-  };
+  const headers: Record<string, string> = {};
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
   }
@@ -31,7 +29,14 @@ function buildHeaders(auth: CoupleRequestAuth, includeJson = true): Record<strin
 
 export async function fetchCoupleSpaceState(
   auth: CoupleRequestAuth
-): Promise<{ snapshot: CoupleSpaceSyncSnapshot; partner: PartnerName; lockedByAccount: boolean } | null> {
+): Promise<{
+  snapshot: CoupleSpaceSyncSnapshot;
+  partner: PartnerName;
+  lockedByAccount: boolean;
+  user?: PublicAccountProfile;
+  pairStatus?: PairStatusPayload;
+} | null> {
+  if (!auth.token) return null;
   try {
     const resp = await fetch('/api/couple/state', {
       method: 'GET',
@@ -42,6 +47,8 @@ export async function fetchCoupleSpaceState(
       snapshot: CoupleSpaceSyncSnapshot;
       partner: PartnerName;
       lockedByAccount: boolean;
+      user?: PublicAccountProfile;
+      pairStatus?: PairStatusPayload;
     };
   } catch {
     return null;
@@ -52,6 +59,7 @@ export async function createCoupleNoteRemote(
   note: OverlayNote,
   auth: CoupleRequestAuth
 ): Promise<{ note: OverlayNote; notes: OverlayNote[]; notification?: CoupleNotification } | null> {
+  if (!auth.token) return null;
   try {
     const resp = await fetch('/api/couple/notes', {
       method: 'POST',
@@ -74,6 +82,7 @@ export async function editCoupleNoteRemote(
   patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>,
   auth: CoupleRequestAuth
 ): Promise<{ ok: boolean; status: number; notes?: OverlayNote[]; error?: string }> {
+  if (!auth.token) return { ok: false, status: 401, error: 'Sign in required.' };
   try {
     const resp = await fetch(`/api/couple/notes/${encodeURIComponent(noteId)}`, {
       method: 'PATCH',
@@ -99,6 +108,7 @@ export async function updateCoupleNotePartnerStateRemote(
   },
   auth: CoupleRequestAuth
 ): Promise<{ ok: boolean; notes?: OverlayNote[] }> {
+  if (!auth.token) return { ok: false };
   try {
     const resp = await fetch(`/api/couple/notes/${encodeURIComponent(noteId)}/partner-state`, {
       method: 'PATCH',
@@ -117,6 +127,7 @@ export async function deleteCoupleNoteRemote(
   noteId: string,
   auth: CoupleRequestAuth
 ): Promise<{ ok: boolean; status: number; notes?: OverlayNote[]; error?: string }> {
+  if (!auth.token) return { ok: false, status: 401, error: 'Sign in required.' };
   try {
     const resp = await fetch(`/api/couple/notes/${encodeURIComponent(noteId)}`, {
       method: 'DELETE',
@@ -138,6 +149,7 @@ export async function syncCoupleHealthRemote(
   notification?: CoupleNotification;
   notifications?: CoupleNotification[];
 } | null> {
+  if (!auth.token) return null;
   try {
     const resp = await fetch('/api/couple/health', {
       method: 'PUT',
@@ -159,6 +171,7 @@ export async function markCoupleNotificationsReadRemote(
   ids: string[] | undefined,
   auth: CoupleRequestAuth
 ): Promise<{ notifications: CoupleNotification[] } | null> {
+  if (!auth.token) return null;
   try {
     const resp = await fetch('/api/couple/notifications/read', {
       method: 'POST',
@@ -172,15 +185,26 @@ export async function markCoupleNotificationsReadRemote(
   }
 }
 
-export function buildCoupleWebSocketUrl(partner: PartnerName, token?: string | null): string {
+export function buildCoupleWebSocketUrl(token: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const params = new URLSearchParams({ partner });
-  if (token) params.set('token', token);
+  const params = new URLSearchParams({ token });
   return `${protocol}//${window.location.host}/ws/couple?${params.toString()}`;
 }
 
 export type CoupleRemoteSyncEvent =
-  | { type: 'COUPLE_INIT'; snapshot: CoupleSpaceSyncSnapshot }
+  | {
+      type: 'COUPLE_INIT';
+      snapshot: CoupleSpaceSyncSnapshot;
+      partner?: PartnerName;
+      user?: PublicAccountProfile;
+      pairStatus?: PairStatusPayload;
+    }
+  | {
+      type: 'PAIR_UPDATED';
+      user: PublicAccountProfile;
+      pairStatus: PairStatusPayload;
+      partner: PartnerName;
+    }
   | { type: 'COUPLE_NOTES_SYNC'; notes: OverlayNote[]; version: number }
   | { type: 'COUPLE_HEALTH_SYNC'; health: SharedHealthState; version: number }
   | {

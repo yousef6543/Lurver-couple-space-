@@ -22,9 +22,7 @@ import {
   type OverlayNoteVisibility,
 } from '../utils/overlayNotesLogic';
 import {
-  loadOverlayNotes,
   readFileAsDataUrl,
-  saveOverlayNotes,
   triggerMediaDownload,
 } from '../utils/overlayNotesStorage';
 import {
@@ -66,7 +64,7 @@ const CHANNEL_NAME = 'syasya-yousef-overlay-notes';
 
 export function OverlayNotesProvider({ children }: { children: React.ReactNode }) {
   const { activePartner, showToast, addMemory } = useSpace();
-  const { user, getIdToken } = useAuth();
+  const { user, pairStatus, getIdToken } = useAuth();
   const [notes, setNotes] = useState<OverlayNote[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -99,13 +97,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     });
   }, []);
 
-  const persistAndBroadcast = useCallback((next: OverlayNote[]) => {
-    void saveOverlayNotes(next);
-    try {
-      channelRef.current?.postMessage({ type: 'OVERLAY_NOTES_SYNC', notes: next });
-    } catch {
-      // Ignore broadcast errors
-    }
+  const persistAndBroadcast = useCallback((_next: OverlayNote[]) => {
+    // Authoritative persistence & cross-account sync happens on the server per authenticated pair
   }, []);
 
   const commitNotes = useCallback(
@@ -121,37 +114,18 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     [persistAndBroadcast]
   );
 
-  // Hydrate from IndexedDB first, then sync with authoritative server state & live WS updates
+  // Listen for authoritative live remote note sync events (strictly scoped to signed-in account/pair)
   useEffect(() => {
-    let active = true;
-    void loadOverlayNotes().then((initial) => {
-      if (!active) return;
-      setNotes((prev) => (prev.length > 0 ? prev : clampNotesForViewport(initial)));
-      setLoaded(true);
-    });
-
-    if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(CHANNEL_NAME);
-      channelRef.current = ch;
-      ch.onmessage = (e) => {
-        if (e.data?.type === 'OVERLAY_NOTES_SYNC' && Array.isArray(e.data.notes)) {
-          setNotes(clampNotesForViewport(e.data.notes as OverlayNote[]));
-        }
-      };
-    }
-
     const onRemoteNotes = (e: Event) => {
       const incoming = (e as CustomEvent<OverlayNote[]>).detail;
       if (!Array.isArray(incoming)) return;
       const clamped = clampNotesForViewport(incoming);
       setNotes(clamped);
       setLoaded(true);
-      void saveOverlayNotes(clamped);
     };
     window.addEventListener(COUPLE_NOTES_SYNC_DOM_EVENT, onRemoteNotes);
 
     return () => {
-      active = false;
       window.removeEventListener(COUPLE_NOTES_SYNC_DOM_EVENT, onRemoteNotes);
       channelRef.current?.close();
       textSyncTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
@@ -159,23 +133,29 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     };
   }, [clampNotesForViewport]);
 
-  // Fetch authoritative shared notes from server whenever partner or signed-in account changes
+  // Fetch authoritative shared notes from server strictly for the authenticated account/pair
   useEffect(() => {
+    if (!user || user.isGuest) {
+      setNotes([]);
+      setTrayOpen(false);
+      setPlacingMode(false);
+      setLoaded(true);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       const token = await getIdToken().catch(() => null);
-      if (cancelled) return;
-      const remote = await fetchCoupleSpaceState({ partner: activePartner, token });
+      if (cancelled || !token) return;
+      const remote = await fetchCoupleSpaceState({ token });
       if (cancelled || !remote?.snapshot || !Array.isArray(remote.snapshot.notes)) return;
       const clamped = clampNotesForViewport(remote.snapshot.notes);
       setNotes(clamped);
       setLoaded(true);
-      void saveOverlayNotes(clamped);
     })();
     return () => {
       cancelled = true;
     };
-  }, [activePartner, user?.uid, getIdToken, clampNotesForViewport]);
+  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, clampNotesForViewport]);
 
   // Re-clamp visible notes on window resize so nothing gets stranded off-screen
   useEffect(() => {
@@ -221,46 +201,49 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         const pos = clampNotePosition(targetX, targetY, defaultW, defaultH, vw, vh);
         const size = clampNoteSize(defaultW, defaultH, vw, vh);
 
-        createdNote = createOverlayNote({
-          author: activePartner,
-          theme: theme ?? getDefaultThemeForPartner(activePartner),
-          text: '',
-          x: pos.x,
-          y: pos.y,
-          width: size.width,
-          height: size.height,
-          zIndex: maxZ + 1,
-        });
+        createdNote = {
+          ...createOverlayNote({
+            author: activePartner,
+            theme: theme ?? getDefaultThemeForPartner(activePartner),
+            text: '',
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            zIndex: maxZ + 1,
+          }),
+          authorUid: user?.uid,
+        };
         return [...prev, createdNote];
       });
       setPlacingMode(false);
       setPlacingTheme(null);
-      showToast(`Left a new note as ${activePartner}`);
+      showToast(`Left a new note as ${user?.displayName || activePartner}`);
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        const res = await createCoupleNoteRemote(createdNote, { partner: activePartner, token });
+        if (!token) return;
+        const res = await createCoupleNoteRemote(createdNote, { token });
         if (res?.notes) {
           const clamped = clampNotesForViewport(res.notes);
           setNotes(clamped);
-          void saveOverlayNotes(clamped);
         }
       })();
 
       return createdNote;
     },
-    [activePartner, clampNotesForViewport, commitNotes, getIdToken, showToast]
+    [activePartner, clampNotesForViewport, commitNotes, getIdToken, showToast, user?.displayName, user?.uid]
   );
 
   const updateNoteText = useCallback(
     (id: string, text: string) => {
       const target = notesRef.current.find((n) => n.id === id);
-      if (!target || !canEditOverlayNote(target, activePartner)) return;
+      if (!target || !canEditOverlayNote(target, activePartner, user?.uid)) return;
 
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
-          const res = applyOverlayNoteEdit(n, activePartner, { text });
+          const res = applyOverlayNoteEdit(n, n.author, { text });
           return res.allowed ? res.updated : n;
         })
       );
@@ -271,7 +254,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         textSyncTimersRef.current.delete(id);
         void (async () => {
           const token = await getIdToken().catch(() => null);
-          const res = await editCoupleNoteRemote(id, { text }, { partner: activePartner, token });
+          if (!token) return;
+          const res = await editCoupleNoteRemote(id, { text }, { token });
           if (!res.ok && res.status === 403) {
             showToast(res.error || 'Only the author can edit this note');
           }
@@ -279,13 +263,13 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       }, 300);
       textSyncTimersRef.current.set(id, timerId);
     },
-    [activePartner, commitNotes, getIdToken, showToast]
+    [activePartner, commitNotes, getIdToken, showToast, user?.uid]
   );
 
   const updateNoteTheme = useCallback(
     (id: string, theme: OverlayNoteThemeId) => {
       const target = notesRef.current.find((n) => n.id === id);
-      if (!target || !canEditOverlayNote(target, activePartner)) {
+      if (!target || !canEditOverlayNote(target, activePartner, user?.uid)) {
         if (target) showToast(`Only ${target.author} can edit this note`);
         return;
       }
@@ -293,20 +277,21 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
-          const res = applyOverlayNoteEdit(n, activePartner, { theme });
+          const res = applyOverlayNoteEdit(n, n.author, { theme });
           return res.allowed ? res.updated : n;
         })
       );
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        const res = await editCoupleNoteRemote(id, { theme }, { partner: activePartner, token });
+        if (!token) return;
+        const res = await editCoupleNoteRemote(id, { theme }, { token });
         if (!res.ok && res.status === 403) {
           showToast(res.error || 'Only the author can edit this note');
         }
       })();
     },
-    [activePartner, commitNotes, getIdToken, showToast]
+    [activePartner, commitNotes, getIdToken, showToast, user?.uid]
   );
 
   const addMediaFileToNote = useCallback(
@@ -319,7 +304,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     ): Promise<boolean> => {
       const target = notes.find((n) => n.id === id);
       if (!target) return false;
-      if (!canEditOverlayNote(target, activePartner)) {
+      if (!canEditOverlayNote(target, activePartner, user?.uid)) {
         showToast(`Only ${target.author} can edit this note`);
         return false;
       }
@@ -364,7 +349,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         commitNotes((prev) =>
           prev.map((n) => {
             if (n.id !== id) return n;
-            const res = applyOverlayNoteEdit(n, activePartner, {
+            const res = applyOverlayNoteEdit(n, n.author, {
               media: [...n.media, newItem],
             });
             return res.allowed ? res.updated : n;
@@ -376,11 +361,11 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
 
         void (async () => {
           const token = await getIdToken().catch(() => null);
-          const res = await editCoupleNoteRemote(id, { media: nextMedia }, { partner: activePartner, token });
+          if (!token) return;
+          const res = await editCoupleNoteRemote(id, { media: nextMedia }, { token });
           if (res.ok && res.notes) {
             const clamped = clampNotesForViewport(res.notes);
             setNotes(clamped);
-            void saveOverlayNotes(clamped);
           }
         })();
 
@@ -390,20 +375,20 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         return false;
       }
     },
-    [activePartner, clampNotesForViewport, commitNotes, getIdToken, notes, showToast]
+    [activePartner, clampNotesForViewport, commitNotes, getIdToken, notes, showToast, user?.uid]
   );
 
   const removeMediaFromNote = useCallback(
     (id: string, mediaId: string) => {
       const target = notesRef.current.find((n) => n.id === id);
-      if (!target || !canEditOverlayNote(target, activePartner)) return;
+      if (!target || !canEditOverlayNote(target, activePartner, user?.uid)) return;
       const nextMedia = target.media.filter((m) => m.id !== mediaId);
 
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
-          if (!canEditOverlayNote(n, activePartner)) return n;
-          const res = applyOverlayNoteEdit(n, activePartner, {
+          if (!canEditOverlayNote(n, activePartner, user?.uid)) return n;
+          const res = applyOverlayNoteEdit(n, n.author, {
             media: n.media.filter((m) => m.id !== mediaId),
           });
           return res.allowed ? res.updated : n;
@@ -412,10 +397,11 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        await editCoupleNoteRemote(id, { media: nextMedia }, { partner: activePartner, token });
+        if (!token) return;
+        await editCoupleNoteRemote(id, { media: nextMedia }, { token });
       })();
     },
-    [activePartner, commitNotes, getIdToken]
+    [activePartner, commitNotes, getIdToken, user?.uid]
   );
 
   const moveNote = useCallback(
@@ -436,7 +422,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         const pos = clampedPos as { x: number; y: number };
         void (async () => {
           const token = await getIdToken().catch(() => null);
-          await updateCoupleNotePartnerStateRemote(id, { x: pos.x, y: pos.y }, { partner: activePartner, token });
+          if (!token) return;
+          await updateCoupleNotePartnerStateRemote(id, { x: pos.x, y: pos.y }, { token });
         })();
       }
     },
@@ -462,7 +449,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         const patch = nextPatch;
         void (async () => {
           const token = await getIdToken().catch(() => null);
-          await updateCoupleNotePartnerStateRemote(id, patch, { partner: activePartner, token });
+          if (!token) return;
+          await updateCoupleNotePartnerStateRemote(id, patch, { token });
         })();
       }
     },
@@ -485,7 +473,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         const zIndex = nextZ;
         void (async () => {
           const token = await getIdToken().catch(() => null);
-          await updateCoupleNotePartnerStateRemote(id, { zIndex }, { partner: activePartner, token });
+          if (!token) return;
+          await updateCoupleNotePartnerStateRemote(id, { zIndex }, { token });
         })();
       }
     },
@@ -501,7 +490,8 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        await updateCoupleNotePartnerStateRemote(id, { visibility }, { partner: activePartner, token });
+        if (!token) return;
+        await updateCoupleNotePartnerStateRemote(id, { visibility }, { token });
       })();
     },
     [activePartner, commitNotes, getIdToken, showToast]
@@ -511,7 +501,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     (id: string) => {
       const target = notes.find((n) => n.id === id);
       if (!target) return;
-      if (!canEditOverlayNote(target, activePartner)) {
+      if (!canEditOverlayNote(target, activePartner, user?.uid)) {
         showToast(`Only ${target.author} can delete this note`);
         return;
       }
@@ -520,13 +510,14 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        const res = await deleteCoupleNoteRemote(id, { partner: activePartner, token });
+        if (!token) return;
+        const res = await deleteCoupleNoteRemote(id, { token });
         if (!res.ok && res.status === 403) {
           showToast(res.error || `Only ${target.author} can delete this note`);
         }
       })();
     },
-    [activePartner, commitNotes, getIdToken, notes, showToast]
+    [activePartner, commitNotes, getIdToken, notes, showToast, user?.uid]
   );
 
   const downloadMediaItem = useCallback(

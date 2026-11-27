@@ -42,6 +42,8 @@ interface SpaceContextValue {
   theme: ThemeMode;
   activePartner: PartnerName;
   peerPartner: PartnerName;
+  activeDisplayName: string;
+  pairedPartnerName: string;
   isPartnerLocked: boolean;
   setThemeMode: (mode: ThemeMode) => void;
   view: AppView;
@@ -220,7 +222,7 @@ function loadInitialTheme(): ThemeMode {
 }
 
 export function SpaceProvider({ children }: { children: React.ReactNode }) {
-  const { user, getIdToken } = useAuth();
+  const { user, accountProfile, pairStatus, applyLivePairUpdate, getIdToken } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [view, setView] = useState<AppView>('home');
   const [roomSubTab, setRoomSubTab] = useState<RoomSubTab>('study');
@@ -253,15 +255,17 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  const identity = resolveEffectivePartner({
+  const fallbackIdentity = resolveEffectivePartner({
     email: user?.email,
     displayName: user?.displayName,
     isGuest: user?.isGuest,
     theme,
   });
-  const activePartner: PartnerName = identity.partner;
-  const peerPartner: PartnerName = identity.peer;
-  const isPartnerLocked = identity.lockedByAccount;
+  const activePartner: PartnerName = accountProfile?.partnerSlot ?? fallbackIdentity.partner;
+  const peerPartner: PartnerName = activePartner === 'Syasya' ? 'Yousef' : 'Syasya';
+  const activeDisplayName = accountProfile?.displayName || user?.displayName || activePartner;
+  const pairedPartnerName = pairStatus?.partner?.displayName || peerPartner;
+  const isPartnerLocked = Boolean(user && !user.isGuest);
 
   const activePartnerRef = useRef<PartnerName>(activePartner);
   activePartnerRef.current = activePartner;
@@ -383,7 +387,15 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Cross-account / cross-device real-time sync via /api/couple/state + /ws/couple
+  // Strictly active ONLY for authenticated real accounts; clears private state on logout.
   useEffect(() => {
+    if (!user || user.isGuest) {
+      setNotifications([]);
+      setLiveAlertBanner(null);
+      dispatchRemoteNotesSync([]);
+      return;
+    }
+
     let cancelled = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
@@ -402,14 +414,17 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
 
     const hydrateFromServer = async () => {
       const token = await getIdToken().catch(() => null);
-      if (cancelled) return;
-      const res = await fetchCoupleSpaceState({ partner: activePartner, token });
+      if (cancelled || !token) return;
+      const res = await fetchCoupleSpaceState({ token });
       if (cancelled || !res?.snapshot) return;
+      if (res.user && res.pairStatus) {
+        applyLivePairUpdate(res.user, res.pairStatus);
+      }
       if (res.snapshot.health) {
         applyRemoteHealth(res.snapshot.health);
       }
       if (Array.isArray(res.snapshot.notifications)) {
-        setNotifications((prev) => mergeNotificationLists(prev, res.snapshot.notifications));
+        setNotifications(res.snapshot.notifications);
       }
       if (Array.isArray(res.snapshot.notes)) {
         dispatchRemoteNotesSync(res.snapshot.notes);
@@ -419,9 +434,9 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     const connectWebSocket = async () => {
       if (cancelled || typeof WebSocket === 'undefined') return;
       const token = await getIdToken().catch(() => null);
-      if (cancelled) return;
+      if (cancelled || !token) return;
       try {
-        const url = buildCoupleWebSocketUrl(activePartner, token);
+        const url = buildCoupleWebSocketUrl(token);
         const socket = new WebSocket(url);
         ws = socket;
 
@@ -438,10 +453,15 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         socket.onmessage = (event) => {
           try {
             const msg = JSON.parse(String(event.data)) as CoupleRemoteSyncEvent;
-            if (msg.type === 'COUPLE_INIT' && msg.snapshot) {
+            if (msg.type === 'PAIR_UPDATED' && msg.user && msg.pairStatus) {
+              applyLivePairUpdate(msg.user, msg.pairStatus);
+            } else if (msg.type === 'COUPLE_INIT' && msg.snapshot) {
+              if (msg.user && msg.pairStatus) {
+                applyLivePairUpdate(msg.user, msg.pairStatus);
+              }
               if (msg.snapshot.health) applyRemoteHealth(msg.snapshot.health);
               if (Array.isArray(msg.snapshot.notifications)) {
-                setNotifications((prev) => mergeNotificationLists(prev, msg.snapshot.notifications));
+                setNotifications(msg.snapshot.notifications);
               }
               if (Array.isArray(msg.snapshot.notes)) {
                 dispatchRemoteNotesSync(msg.snapshot.notes);
@@ -483,12 +503,12 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
           }
         };
 
-        socket.onclose = () => {
+        socket.onclose = (ev) => {
           if (pingTimer) {
             window.clearInterval(pingTimer);
             pingTimer = null;
           }
-          if (cancelled) return;
+          if (cancelled || ev.code === 4001) return;
           reconnectAttempt += 1;
           const delay = Math.min(8000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt, 5)));
           reconnectTimer = window.setTimeout(() => {
@@ -516,7 +536,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         ws.close();
       }
     };
-  }, [activePartner, user?.uid, getIdToken, persistState, triggerPartnerAlertBanner]);
+  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, applyLivePairUpdate, persistState, triggerPartnerAlertBanner]);
 
   // Global Cmd/Ctrl+K shortcut for search
   useEffect(() => {
@@ -608,7 +628,8 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       setNotifications((prev) => markNotificationsReadForPartner(prev, activePartner, ids));
       void (async () => {
         const token = await getIdToken().catch(() => null);
-        const res = await markCoupleNotificationsReadRemote(ids, { partner: activePartner, token });
+        if (!token) return;
+        const res = await markCoupleNotificationsReadRemote(ids, { token });
         if (res?.notifications) {
           setNotifications(res.notifications);
         }
@@ -953,10 +974,11 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
+        if (!token) return;
         const res = await syncCoupleHealthRemote(
           nextHealth,
           { hub, headline, detail },
-          { partner: activePartner, token }
+          { token }
         );
         if (res?.notifications) {
           setNotifications((prev) => mergeNotificationLists(prev, res.notifications!));
@@ -1036,6 +1058,8 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         theme,
         activePartner,
         peerPartner,
+        activeDisplayName,
+        pairedPartnerName,
         isPartnerLocked,
         setThemeMode,
         view,

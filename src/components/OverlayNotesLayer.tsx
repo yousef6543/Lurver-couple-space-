@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
+import { useAuth } from '../context/AuthContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import {
   OVERLAY_NOTE_THEMES,
@@ -34,6 +35,7 @@ type TrayFilter = 'all' | 'visible' | 'saved' | 'read';
 
 export function OverlayNotesLayer() {
   const { activePartner } = useSpace();
+  const { user } = useAuth();
   const {
     notes,
     trayOpen,
@@ -281,7 +283,7 @@ export function OverlayNotesLayer() {
                 filteredTrayNotes.map((note) => {
                   const vis = getNoteVisibilityForPartner(note, activePartner);
                   const themeMeta = getOverlayThemeMeta(note.theme);
-                  const editable = canEditOverlayNote(note, activePartner);
+                  const editable = canEditOverlayNote(note, activePartner, user?.uid);
                   const imgCount = note.media.filter((m) => m.kind === 'image').length;
                   const voiceCount = note.media.filter((m) => m.kind === 'voice').length;
                   const audioCount = note.media.filter((m) => m.kind === 'audio').length;

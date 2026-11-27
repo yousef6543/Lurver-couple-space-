@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
+import { useAuth } from '../context/AuthContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import {
   OVERLAY_NOTE_MAX_TEXT,
@@ -34,6 +35,7 @@ interface OverlayNoteCardProps {
 
 export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) {
   const { activePartner, showToast } = useSpace();
+  const { user } = useAuth();
   const {
     updateNoteText,
     updateNoteTheme,
@@ -49,7 +51,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
     saveImageToMemories,
   } = useOverlayNotes();
 
-  const editable = canEditOverlayNote(note, activePartner);
+  const editable = canEditOverlayNote(note, activePartner, user?.uid);
   const theme = getOverlayThemeMeta(note.theme);
 
   const [themePickerOpen, setThemePickerOpen] = useState(false);
