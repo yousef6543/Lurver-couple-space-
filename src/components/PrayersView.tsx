@@ -438,28 +438,28 @@ export function PrayersView() {
           <section className="surface-card overflow-hidden">
             <div className="p-6 flex flex-col items-center">
               {/* 24-Hour Circular Prayer Clock SVG */}
-              <div className="relative w-[300px] h-[300px] sm:w-[320px] sm:h-[320px] select-none">
-                <svg viewBox="0 0 320 320" className="w-full h-full drop-shadow-sm">
+              <div className="relative w-[300px] h-[300px] sm:w-[330px] sm:h-[330px] select-none">
+                <svg viewBox="-20 -16 360 352" className="w-full h-full drop-shadow-sm">
                   {/* Outer plate */}
-                  <circle cx="160" cy="160" r="144" fill="var(--wall)" stroke="var(--line)" strokeWidth="1.5" />
+                  <circle cx="160" cy="160" r="154" fill="var(--wall)" stroke="var(--line)" strokeWidth="1.5" />
 
                   {/* Night ring (full circle background) */}
-                  <circle cx="160" cy="160" r="108" fill="none" stroke="rgba(100,116,139,0.28)" strokeWidth="26" />
+                  <circle cx="160" cy="160" r="98" fill="none" stroke="rgba(100,116,139,0.28)" strokeWidth="22" />
 
                   {/* Daytime arc (Sunrise -> Maghrib in soft emerald-teal) */}
                   <path
-                    d={describeArc(160, 160, 108, sunriseDeg, maghribDeg)}
+                    d={describeArc(160, 160, 98, sunriseDeg, maghribDeg)}
                     fill="none"
                     stroke="rgba(17, 105, 85, 0.34)"
-                    strokeWidth="26"
+                    strokeWidth="22"
                   />
 
                   {/* Tick marks around 24 hours */}
                   {Array.from({ length: 48 }).map((_, idx) => {
                     const deg = idx * 7.5;
                     const isMajor = idx % 2 === 0;
-                    const p1 = polarToCartesian(160, 160, isMajor ? 95 : 99, deg);
-                    const p2 = polarToCartesian(160, 160, 106, deg);
+                    const p1 = polarToCartesian(160, 160, isMajor ? 87 : 91, deg);
+                    const p2 = polarToCartesian(160, 160, 97, deg);
                     return (
                       <line
                         key={idx}
@@ -475,42 +475,44 @@ export function PrayersView() {
                   })}
 
                   {/* Cardinal 24h numbers (12 top, 6 right, 0 bottom, 6 left) */}
-                  <text x="160" y="79" textAnchor="middle" fontSize="11" fontWeight="700" fill="currentColor" opacity="0.65">
+                  <text x="160" y="83" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="currentColor" opacity="0.65">
                     12
                   </text>
-                  <text x="242" y="164" textAnchor="middle" fontSize="11" fontWeight="700" fill="currentColor" opacity="0.65">
+                  <text x="235" y="164" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="currentColor" opacity="0.65">
                     6
                   </text>
-                  <text x="160" y="250" textAnchor="middle" fontSize="11" fontWeight="700" fill="currentColor" opacity="0.65">
+                  <text x="160" y="242" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="currentColor" opacity="0.65">
                     0
                   </text>
-                  <text x="78" y="164" textAnchor="middle" fontSize="11" fontWeight="700" fill="currentColor" opacity="0.65">
+                  <text x="85" y="164" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="currentColor" opacity="0.65">
                     6
                   </text>
 
-                  {/* Prayer dots & labels around perimeter */}
+                  {/* Prayer dots & labels positioned cleanly outside the ring */}
                   {dialMarkers.map((m) => {
-                    const dot = polarToCartesian(160, 160, 123, m.deg);
-                    const lbl = polarToCartesian(160, 160, 137, m.deg);
+                    const dot = polarToCartesian(160, 160, 114, m.deg);
+                    const lbl = polarToCartesian(160, 160, 126, m.deg);
                     const isNext = nextState.nextPrayer === m.id;
+                    const anchor = lbl.x < 130 ? 'end' : lbl.x > 190 ? 'start' : 'middle';
+                    const dy = lbl.y < 60 ? -3 : lbl.y > 260 ? 8 : 3;
                     return (
                       <g key={m.id}>
                         <circle
                           cx={dot.x}
                           cy={dot.y}
-                          r={isNext ? 5 : 3.2}
+                          r={isNext ? 4.8 : 3.2}
                           fill={isNext ? '#10b981' : '#116955'}
                           stroke={isNext ? '#ffffff' : 'none'}
                           strokeWidth={isNext ? 1.5 : 0}
                         />
                         <text
                           x={lbl.x}
-                          y={lbl.y + 3}
-                          textAnchor="middle"
+                          y={lbl.y + dy}
+                          textAnchor={anchor}
                           fontSize="9.5"
                           fontWeight={isNext ? '800' : '700'}
                           fill={isNext ? '#0d9488' : 'currentColor'}
-                          opacity={isNext ? 1 : 0.78}
+                          opacity={isNext ? 1 : 0.82}
                         >
                           {slotLabel(m.id)}
                         </text>
@@ -520,8 +522,8 @@ export function PrayersView() {
 
                   {/* Live clock hand */}
                   {(() => {
-                    const tip = polarToCartesian(160, 160, 102, nowDialDeg);
-                    const tail = polarToCartesian(160, 160, 18, (nowDialDeg + 180) % 360);
+                    const tip = polarToCartesian(160, 160, 92, nowDialDeg);
+                    const tail = polarToCartesian(160, 160, 16, (nowDialDeg + 180) % 360);
                     return (
                       <g>
                         <line

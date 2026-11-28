@@ -74,7 +74,7 @@ export function Sidebar() {
               data-testid={`nav-item-${id}`}
               onClick={() => setView(id)}
               aria-current={active ? 'page' : undefined}
-              className="flex items-center gap-1.5 lg:gap-3.5 px-2 py-1.5 lg:px-[18px] lg:py-[12px] rounded-full lg:rounded-[18px] text-[12px] lg:text-[15px] font-semibold text-start whitespace-nowrap shrink-0 transition-all border"
+              className="dock-nav-btn flex items-center gap-1.5 lg:gap-3.5 px-2 py-1.5 lg:px-[18px] lg:py-[12px] rounded-full lg:rounded-[18px] text-[12px] lg:text-[15px] font-semibold text-start whitespace-nowrap shrink-0 transition-all border"
               style={{
                 background: active ? 'var(--soft)' : 'transparent',
                 color: 'var(--ink)',

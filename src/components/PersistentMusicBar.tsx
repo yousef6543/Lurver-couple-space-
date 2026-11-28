@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AudioLines,
   ListMusic,
   Maximize2,
   Music2,
@@ -12,12 +13,17 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useSpace } from '../context/SpaceContext';
 import { useMusicRoom } from '../context/MusicRoomContext';
+import { useAudioRemix } from '../context/AudioRemixContext';
+import { useAppearance } from '../context/AppearanceContext';
 import { deriveMusicBarState, shouldMountMiniPlayer } from '../utils/musicBarLogic';
+import { formatDuration } from '../utils/musicSyncLogic';
+import { describeActiveRemix } from '../utils/audioRemixLogic';
 import { YouTubePlayer } from './YouTubePlayer';
 
 export function PersistentMusicBar() {
   const { user } = useAuth();
   const { view, roomSubTab, openRooms } = useSpace();
+  const { settings: appSettings } = useAppearance();
   const {
     activeRoom,
     playback,
@@ -34,10 +40,20 @@ export function PersistentMusicBar() {
     handleUserPause,
     handleTrackEnded,
   } = useMusicRoom();
+  const {
+    remix,
+    remixActive,
+    setRemixModalOpen,
+    activeLocalTrack,
+    localIsPlaying,
+    localCurrentSec,
+    localDurationSec,
+    toggleLocalPlayPause,
+  } = useAudioRemix();
 
   const isMusicRoomVisible = view === 'rooms' && roomSubTab === 'music';
 
-  const bar = deriveMusicBarState({
+  const roomBar = deriveMusicBarState({
     isSignedIn: Boolean(user),
     activeRoomName: activeRoom?.name ?? null,
     playback,
@@ -46,11 +62,30 @@ export function PersistentMusicBar() {
     durationSec,
   });
 
-  const showMiniPlayer = shouldMountMiniPlayer({
-    isMusicRoomVisible,
-    activeRoomId: activeRoom?.roomId ?? null,
-    videoId: playback.videoId,
-  });
+  const usingLocal = Boolean(activeLocalTrack);
+  const progressPercent = usingLocal
+    ? localDurationSec > 0
+      ? Math.min(100, (localCurrentSec / localDurationSec) * 100)
+      : 0
+    : roomBar.progressPercent;
+
+  const songTitle = usingLocal ? activeLocalTrack!.title : roomBar.songTitle;
+  const subtitle = usingLocal
+    ? `${activeLocalTrack!.artist}${remixActive ? ` · ${describeActiveRemix(remix)}` : ''}`
+    : roomBar.subtitle;
+  const isPlaying = usingLocal ? localIsPlaying : roomBar.isPlaying;
+  const hasTrack = usingLocal || roomBar.hasTrack;
+  const canPlayPause = usingLocal || roomBar.canPlayPause;
+  const elapsedLabel = usingLocal ? formatDuration(localCurrentSec) : roomBar.elapsedLabel;
+  const durationLabel = usingLocal ? formatDuration(localDurationSec) : roomBar.durationLabel;
+
+  const showMiniPlayer =
+    !usingLocal &&
+    shouldMountMiniPlayer({
+      isMusicRoomVisible,
+      activeRoomId: activeRoom?.roomId ?? null,
+      videoId: playback.videoId,
+    });
 
   return (
     <>
@@ -67,7 +102,7 @@ export function PersistentMusicBar() {
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
-                style={{ background: bar.isPlaying ? 'var(--ok)' : 'var(--mut)' }}
+                style={{ background: roomBar.isPlaying ? 'var(--ok)' : 'var(--mut)' }}
               />
               <span className="text-[11px] font-bold truncate" style={{ color: 'var(--ink)' }}>
                 {activeRoom?.name || 'Music Room'}
@@ -103,13 +138,21 @@ export function PersistentMusicBar() {
       <aside
         aria-label="Music playback controls"
         data-testid="persistent-music-bar"
-        className="glass-bar fixed bottom-2.5 inset-x-2.5 sm:inset-x-4 z-40 rounded-[26px] overflow-hidden"
+        className="glass-bar dock-music-bar fixed bottom-2.5 inset-x-2.5 sm:inset-x-4 z-40 rounded-[26px] overflow-hidden transition-all"
+        style={
+          appSettings.miniPlayerTakesCoverColor && hasTrack
+            ? {
+                backgroundImage:
+                  'linear-gradient(90deg, var(--soft) 0%, var(--side) 55%, var(--side) 100%)',
+              }
+            : undefined
+        }
       >
         {/* Top slim progress indicator */}
         <div className="w-full h-[2.5px] overflow-hidden" style={{ background: 'rgba(255,255,255,0.14)' }}>
           <div
             className="h-full transition-[width] duration-300"
-            style={{ width: `${bar.progressPercent}%`, background: 'var(--acc)' }}
+            style={{ width: `${progressPercent}%`, background: 'var(--acc)' }}
           />
         </div>
 
@@ -119,9 +162,7 @@ export function PersistentMusicBar() {
             type="button"
             onClick={() => openRooms('music')}
             aria-label={
-              bar.hasTrack
-                ? `Now playing: ${bar.songTitle}. Open Music Room`
-                : 'Open Music Room'
+              hasTrack ? `Now playing: ${songTitle}. Open Music Hub` : 'Open Music Hub'
             }
             className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-left group rounded-xl py-1 pr-2 transition-opacity hover:opacity-90"
           >
@@ -129,16 +170,16 @@ export function PersistentMusicBar() {
               className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center border"
               style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
             >
-              {bar.hasTrack && playback.thumbnail ? (
+              {!usingLocal && roomBar.hasTrack && playback.thumbnail ? (
                 <img
                   src={playback.thumbnail}
-                  alt={bar.songTitle}
+                  alt={songTitle}
                   className="w-full h-full object-cover"
                 />
               ) : (
                 <Music2 className="w-5 h-5" style={{ color: 'var(--acc)' }} />
               )}
-              {bar.isPlaying && (
+              {isPlaying && (
                 <span
                   className="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full ring-2"
                   style={{ background: 'var(--ok)', boxShadow: '0 0 0 2px var(--card-solid)' }}
@@ -153,9 +194,9 @@ export function PersistentMusicBar() {
                   className="text-sm sm:text-[15px] font-extrabold leading-tight truncate"
                   style={{ color: 'var(--ink)' }}
                 >
-                  {bar.songTitle}
+                  {songTitle}
                 </p>
-                {bar.isPlaying && (
+                {isPlaying && (
                   <span
                     className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider shrink-0 border"
                     style={{ background: 'var(--soft)', color: 'var(--ink)', borderColor: 'var(--line)' }}
@@ -165,7 +206,7 @@ export function PersistentMusicBar() {
                 )}
               </div>
               <p className="text-xs truncate mt-0.5" style={{ color: 'var(--mut)' }}>
-                {bar.subtitle}
+                {subtitle}
               </p>
             </div>
           </button>
@@ -175,9 +216,9 @@ export function PersistentMusicBar() {
             <button
               type="button"
               onClick={handleSkipPrev}
-              disabled={!bar.canSkipPrev}
+              disabled={usingLocal || !roomBar.canSkipPrev}
               aria-label="Previous song"
-              title={bar.canSkipPrev ? 'Previous song' : 'Join a Music Room and queue songs to skip'}
+              title={roomBar.canSkipPrev ? 'Previous song' : 'Join a Music Room and queue songs to skip'}
               className="w-9 h-9 rounded-full flex items-center justify-center border transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ background: 'var(--wall)', color: 'var(--ink)', borderColor: 'var(--line)' }}
             >
@@ -186,20 +227,13 @@ export function PersistentMusicBar() {
 
             <button
               type="button"
-              onClick={handlePlayPause}
-              disabled={!bar.canPlayPause}
-              aria-label={bar.isPlaying ? 'Pause music' : 'Play music'}
-              title={
-                bar.canPlayPause
-                  ? bar.isPlaying
-                    ? 'Pause for everyone'
-                    : 'Play for everyone'
-                  : 'Open Music Room to play songs together'
-              }
+              onClick={() => (usingLocal ? toggleLocalPlayPause() : handlePlayPause())}
+              disabled={!canPlayPause}
+              aria-label={isPlaying ? 'Pause music' : 'Play music'}
               className="w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shadow-md transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
-              {bar.isPlaying ? (
+              {isPlaying ? (
                 <Pause className="w-5 h-5" />
               ) : (
                 <Play className="w-5 h-5 translate-x-[1px]" />
@@ -209,12 +243,12 @@ export function PersistentMusicBar() {
             <button
               type="button"
               onClick={handleSkipNext}
-              disabled={!bar.canSkipNext}
+              disabled={usingLocal || !roomBar.canSkipNext}
               aria-label="Next song"
               title={
-                bar.upNextTitle
-                  ? `Skip to: ${bar.upNextTitle}`
-                  : bar.canSkipNext
+                roomBar.upNextTitle
+                  ? `Skip to: ${roomBar.upNextTitle}`
+                  : roomBar.canSkipNext
                     ? 'Next song'
                     : 'Queue songs in Music Room to skip'
               }
@@ -225,18 +259,18 @@ export function PersistentMusicBar() {
             </button>
           </div>
 
-          {/* Right: Time Readout, Live Sync Indicator & Music Room Shortcut */}
-          <div className="hidden sm:flex items-center justify-end gap-3 shrink-0 min-w-[150px] md:min-w-[220px]">
-            {bar.hasTrack && (
+          {/* Right: Remix Shortcut, Time Readout, Live Sync & Music Hub Shortcut */}
+          <div className="hidden sm:flex items-center justify-end gap-2.5 shrink-0 min-w-[180px] md:min-w-[260px]">
+            {hasTrack && (
               <span
                 className="text-xs font-semibold tabular-nums whitespace-nowrap"
                 style={{ color: 'var(--ink)' }}
               >
-                {bar.elapsedLabel} / {bar.durationLabel}
+                {elapsedLabel} / {durationLabel}
               </span>
             )}
 
-            {activeRoom && connectionStatus === 'connected' && (
+            {activeRoom && connectionStatus === 'connected' && !usingLocal && (
               <span
                 className="hidden lg:inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap"
                 style={{ color: 'var(--ok)' }}
@@ -246,6 +280,23 @@ export function PersistentMusicBar() {
                 <span>Live</span>
               </span>
             )}
+
+            <button
+              type="button"
+              data-testid="music-bar-remix-btn"
+              onClick={() => setRemixModalOpen(true)}
+              aria-label="Open Audio Remix Studio"
+              title="Audio Remix (Speed, Pitch, Reverb, Bass Boost, 8D & 3D)"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-extrabold whitespace-nowrap border transition-colors"
+              style={{
+                background: remixActive ? 'var(--acc)' : 'var(--soft)',
+                color: remixActive ? 'var(--acc-ink)' : 'var(--acc)',
+                borderColor: remixActive ? 'var(--acc)' : 'var(--line)',
+              }}
+            >
+              <AudioLines className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{remixActive ? describeActiveRemix(remix) : 'Remix'}</span>
+            </button>
 
             <button
               type="button"
@@ -260,10 +311,10 @@ export function PersistentMusicBar() {
               <ListMusic className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {isMusicRoomVisible
-                  ? 'Music Room'
+                  ? 'Music Hub'
                   : queue.length > 0
                     ? `Queue (${queue.length})`
-                    : 'Music Room'}
+                    : 'Music Hub'}
               </span>
             </button>
           </div>

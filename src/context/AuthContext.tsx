@@ -407,10 +407,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateAccountProfile = useCallback(
     async (patch: AccountProfilePatch): Promise<{ ok: boolean; error?: string }> => {
-      if (useFirestoreSync && accountProfileRef.current) {
+      const previousProfile = accountProfileRef.current;
+      if (previousProfile && patch.preferences) {
+        const optimistic: PublicAccountProfile = {
+          ...previousProfile,
+          preferences: {
+            ...previousProfile.preferences,
+            ...patch.preferences,
+          },
+        };
+        setAccountProfile(optimistic);
+      }
+
+      if (useFirestoreSync && previousProfile) {
         try {
-          return await updateFirestoreUserProfile(accountProfileRef.current, patch);
+          const res = await updateFirestoreUserProfile(previousProfile, patch);
+          if (!res.ok && patch.preferences) {
+            setAccountProfile(previousProfile);
+          }
+          return res;
         } catch (err) {
+          if (patch.preferences) {
+            setAccountProfile(previousProfile);
+          }
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Could not save your settings.',
@@ -419,7 +438,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const token = await getIdToken().catch(() => null);
-      if (!token) return { ok: false, error: 'Please sign in first.' };
+      if (!token) {
+        if (previousProfile && patch.preferences) setAccountProfile(previousProfile);
+        return { ok: false, error: 'Please sign in first.' };
+      }
       try {
         const resp = await fetch('/api/account/profile', {
           method: 'PATCH',
@@ -435,6 +457,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           error?: string;
         };
         if (!resp.ok || !data.user || !data.pairStatus) {
+          if (previousProfile && patch.preferences) setAccountProfile(previousProfile);
           return { ok: false, error: data.error || 'Could not update your profile.' };
         }
         setAccountProfile(data.user);
@@ -444,6 +467,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         return { ok: true };
       } catch {
+        if (previousProfile && patch.preferences) setAccountProfile(previousProfile);
         return { ok: false, error: 'Network error while updating settings.' };
       }
     },

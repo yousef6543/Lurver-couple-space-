@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Lock,
   LogOut,
+  Palette,
   Search,
   Settings,
   Sparkles,
@@ -17,6 +18,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import { useWallpaper } from '../context/WallpaperContext';
+import { useAppearance } from '../context/AppearanceContext';
 import { formatScratchpadTimestamp } from '../utils/spaceLogic';
 import { LanguageSwitcher } from './LanguageSwitcher';
 
@@ -44,6 +46,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
   const { t, meta } = useLanguage();
   const { setTrayOpen } = useOverlayNotes();
   const { activeWallpaper, setPickerOpen } = useWallpaper();
+  const { openAppearanceStudio, updateSettings } = useAppearance();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -98,6 +101,21 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         </button>
 
         <LanguageSwitcher variant="compact" testId="topbar-language-btn" />
+
+        <button
+          type="button"
+          data-testid="topbar-appearance-btn"
+          onClick={() => {
+            setMenuOpen(false);
+            setNotifOpen(false);
+            openAppearanceStudio('appearance');
+          }}
+          aria-label="Appearance, Glass & Motion Studio"
+          title="Appearance, Glass & Motion Studio"
+          className="w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
+        >
+          <Palette className="w-4 h-4 sm:w-5 sm:h-5" />
+        </button>
 
         <button
           type="button"
@@ -345,7 +363,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             <button
               type="button"
               onClick={() => {
-                setThemeMode('light');
+                updateSettings({ themeMode: 'light' });
                 setMenuOpen(false);
               }}
               className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
@@ -356,7 +374,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             <button
               type="button"
               onClick={() => {
-                setThemeMode('dark');
+                updateSettings({ themeMode: 'dark' });
                 setMenuOpen(false);
               }}
               className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
@@ -379,6 +397,20 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
               </span>
               <span className="text-[11px] font-bold truncate max-w-[85px]" style={{ color: 'var(--mut)' }}>
                 {activeWallpaper.name}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="menu-appearance-studio-btn"
+              onClick={() => {
+                openAppearanceStudio('appearance');
+                setMenuOpen(false);
+              }}
+              className="flex items-center justify-between gap-2 w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Palette className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
+                <span className="truncate">Glass, Fonts &amp; Motion</span>
               </span>
             </button>
 

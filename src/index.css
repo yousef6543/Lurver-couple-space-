@@ -64,8 +64,9 @@ html {
 
 body {
   margin: 0;
-  font-family: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: 15px;
+  font-family: var(--app-font-family, "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-weight: var(--app-font-weight, 400);
+  font-size: calc(15px * var(--app-font-scale, 1));
   line-height: 1.45;
   color: var(--ink);
   background: var(--base);
@@ -109,6 +110,11 @@ a:focus-visible {
   background: var(--tex-c) center / cover;
 }
 
+:root[data-theme="dark"][data-pure-black="true"] .space-bg {
+  background: #000000 !important;
+  opacity: 1;
+}
+
 .space-bg-strawberry,
 :root[data-theme="dark"] .space-bg-strawberry {
   background: var(--tex-s) 0 0 / 560px;
@@ -126,6 +132,7 @@ a:focus-visible {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-shadow);
+  transition: background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
 }
 
 .surface-hero {
@@ -135,6 +142,7 @@ a:focus-visible {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-shadow);
+  transition: background-color 0.22s ease, border-color 0.22s ease;
 }
 
 .surface-warm {
@@ -149,25 +157,232 @@ a:focus-visible {
 .glass-bar {
   background: var(--card-sheen), var(--side);
   border: 1px solid var(--line);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-shadow);
 }
 
 .glass-pill {
   background: var(--card-sheen), var(--card);
   border: 1px solid var(--line);
-  backdrop-filter: blur(16px) saturate(145%);
-  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-pill-shadow);
 }
 
 .glass-popover {
   background: var(--card-solid);
   border: 1px solid var(--line);
-  backdrop-filter: blur(24px) saturate(155%);
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-shadow);
+}
+
+/* Liquid Glass specular sheen & refractive highlight */
+:root[data-liquid-glass="true"][data-reduce-blur="false"] .surface-card,
+:root[data-liquid-glass="true"][data-reduce-blur="false"] .glass-bar,
+:root[data-glass-style="liquid"][data-reduce-blur="false"] .surface-card,
+:root[data-glass-style="liquid"][data-reduce-blur="false"] .glass-bar {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 14px 36px rgba(0, 0, 0, 0.24);
+}
+
+/* Reduce dynamic blur -> crisp solid fills */
+:root[data-reduce-blur="true"] .surface-card,
+:root[data-reduce-blur="true"] .surface-hero,
+:root[data-reduce-blur="true"] .surface-warm,
+:root[data-reduce-blur="true"] .glass-bar,
+:root[data-reduce-blur="true"] .glass-pill,
+:root[data-reduce-blur="true"] .glass-popover {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-image: none !important;
+}
+
+/* Smoke glass high-contrast text helper in light mode */
+:root[data-theme="light"][data-glass-style="smoke"][data-reduce-blur="false"] {
+  --ink: #f7f5f8;
+  --mut: #d0ccd6;
+}
+
+/* Pure black OLED dark mode */
+:root[data-theme="dark"][data-pure-black="true"] {
+  --ink: #f6f6f8;
+  --mut: #a3a3ad;
+  --card-sheen: linear-gradient(160deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.01) 50%, rgba(0, 0, 0, 0.25) 100%);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+/* Frosted top edge scroll veil */
+.frosted-top-edge {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 22px;
+  pointer-events: none;
+  z-index: 35;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), transparent);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+:root[data-frosted-top="true"][data-reduce-blur="false"] .frosted-top-edge {
+  opacity: 1;
+}
+
+/* Page Transition Animations */
+@keyframes pageTransPush {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pageTransFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pageTransDepth {
+  from {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pageTransRise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+:root[data-page-transition="push"] .page-transition-stage {
+  animation: pageTransPush calc(260ms * var(--motion-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-page-transition="fade"] .page-transition-stage {
+  animation: pageTransFade calc(220ms * var(--motion-scale, 1)) ease-out both;
+}
+
+:root[data-page-transition="depth"] .page-transition-stage {
+  animation: pageTransDepth calc(260ms * var(--motion-scale, 1)) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+:root[data-page-transition="rise"] .page-transition-stage {
+  animation: pageTransRise calc(280ms * var(--motion-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Player Opening Animations (Spring, Smooth, Bouncy, Snappy, Echo) */
+@keyframes playerSheetOpen {
+  from {
+    opacity: 0;
+    transform: translateY(34px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes playerSheetBouncy {
+  0% {
+    opacity: 0;
+    transform: translateY(42px) scale(0.95);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-7px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+:root[data-player-opening="spring"] .player-opening-sheet {
+  animation: playerSheetOpen calc(360ms * var(--motion-scale, 1)) cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+
+:root[data-player-opening="smooth"] .player-opening-sheet {
+  animation: playerSheetOpen calc(420ms * var(--motion-scale, 1)) cubic-bezier(0.25, 0.8, 0.25, 1) both;
+}
+
+:root[data-player-opening="bouncy"] .player-opening-sheet {
+  animation: playerSheetBouncy calc(460ms * var(--motion-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-player-opening="snappy"] .player-opening-sheet {
+  animation: playerSheetOpen calc(170ms * var(--motion-scale, 1)) cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+:root[data-player-opening="echo"] .player-opening-sheet {
+  animation: playerSheetOpen calc(440ms * var(--motion-scale, 1)) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Dock Animation & Dock Lens Micro-Physics */
+:root[data-dock-lens="stretch"] .dock-nav-btn[aria-current="page"] {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+}
+
+:root[data-dock-lens="jelly"] .dock-nav-btn[aria-current="page"] {
+  animation: dockJellyPop calc(380ms * var(--motion-scale, 1)) cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes dockJellyPop {
+  0% {
+    transform: scale(0.94);
+  }
+  55% {
+    transform: scale(1.045, 0.965);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+:root[data-dock-anim="capsule"] .dock-music-bar {
+  max-width: 940px;
+  margin-left: auto;
+  margin-right: auto;
+  border-radius: 9999px;
+}
+
+:root[data-dock-anim="sink"] .dock-music-bar {
+  transform: translateY(2px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Reduce animation override */
+:root[data-reduce-motion="true"] .page-transition-stage,
+:root[data-reduce-motion="true"] .player-opening-sheet,
+:root[data-reduce-motion="true"] .dock-nav-btn {
+  animation: none !important;
+  transition: none !important;
 }
 
 .chat-vanish {
@@ -212,8 +427,10 @@ a:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rec-dot {
-    animation: none;
+  .rec-dot,
+  .page-transition-stage,
+  .player-opening-sheet {
+    animation: none !important;
   }
   * {
     scroll-behavior: auto !important;

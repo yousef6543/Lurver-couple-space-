@@ -17,7 +17,7 @@ import {
   formatMinutesCompact,
 } from '../utils/spaceLogic';
 import { TopBar } from './TopBar';
-import { MusicRoomView } from './MusicRoomView';
+import { MusicHubView } from './MusicHubView';
 
 export function RoomsHubView() {
   const {
@@ -120,7 +120,7 @@ export function RoomsHubView() {
       </section>
 
       {roomSubTab === 'music' ? (
-        <MusicRoomView />
+        <MusicHubView />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-[18px] items-start">
           {/* Study Timer Main Card */}

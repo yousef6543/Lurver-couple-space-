@@ -2,7 +2,9 @@ import React from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { SpaceProvider, useSpace } from './context/SpaceContext';
+import { AppearanceProvider } from './context/AppearanceContext';
 import { MusicRoomProvider } from './context/MusicRoomContext';
+import { AudioRemixProvider } from './context/AudioRemixContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
@@ -18,6 +20,8 @@ import { PrayersView } from './components/PrayersView';
 import { DeepPlannerModal } from './components/DeepPlannerModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SettingsModal } from './components/SettingsModal';
+import { AppearanceStudioModal } from './components/AppearanceStudioModal';
+import { RemixStudioModal } from './components/RemixStudioModal';
 import { PersistentMusicBar } from './components/PersistentMusicBar';
 import { OverlayNotesProvider } from './context/OverlayNotesContext';
 import { OverlayNotesLayer } from './components/OverlayNotesLayer';
@@ -35,6 +39,7 @@ function AppShell() {
   return (
     <>
       <BackgroundWallpaper />
+      <div className="frosted-top-edge" aria-hidden="true" />
       <div
         className={
           isFullViewportView
@@ -51,16 +56,25 @@ function AppShell() {
               : 'flex-1 px-3.5 pt-4 pb-[152px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[156px] min-w-0'
           }
         >
-          {view === 'home' && <HomeView />}
-          {view === 'chat' && <ChatView />}
-          {view === 'telegram' && <TelegramView />}
-          {view === 'tasks' && <TasksView />}
-          {view === 'calendar' && <CalendarView />}
-          {view === 'rooms' && <RoomsHubView />}
-          {view === 'money' && <MoneyView />}
-          {view === 'memories' && <MemoriesView />}
-          {view === 'health' && <HealthCareView />}
-          {view === 'prayers' && prayersEnabled && <PrayersView />}
+          <div
+            key={view}
+            className={
+              isFullViewportView
+                ? 'page-transition-stage flex-1 min-h-0 flex flex-col'
+                : 'page-transition-stage'
+            }
+          >
+            {view === 'home' && <HomeView />}
+            {view === 'chat' && <ChatView />}
+            {view === 'telegram' && <TelegramView />}
+            {view === 'tasks' && <TasksView />}
+            {view === 'calendar' && <CalendarView />}
+            {view === 'rooms' && <RoomsHubView />}
+            {view === 'money' && <MoneyView />}
+            {view === 'memories' && <MemoriesView />}
+            {view === 'health' && <HealthCareView />}
+            {view === 'prayers' && prayersEnabled && <PrayersView />}
+          </div>
         </main>
       </div>
 
@@ -70,6 +84,8 @@ function AppShell() {
       <DeepPlannerModal />
       <GlobalSearchModal />
       <SettingsModal />
+      <AppearanceStudioModal />
+      <RemixStudioModal />
       <WallpaperPickerModal />
 
       {toastMessage && (
@@ -121,13 +137,17 @@ export default function App() {
       <LanguageProvider>
         <AuthProvider>
           <SpaceProvider>
-            <WallpaperProvider>
-              <MusicRoomProvider>
-                <OverlayNotesProvider>
-                  <AuthenticatedAppGate />
-                </OverlayNotesProvider>
-              </MusicRoomProvider>
-            </WallpaperProvider>
+            <AppearanceProvider>
+              <WallpaperProvider>
+                <MusicRoomProvider>
+                  <AudioRemixProvider>
+                    <OverlayNotesProvider>
+                      <AuthenticatedAppGate />
+                    </OverlayNotesProvider>
+                  </AudioRemixProvider>
+                </MusicRoomProvider>
+              </WallpaperProvider>
+            </AppearanceProvider>
           </SpaceProvider>
         </AuthProvider>
       </LanguageProvider>

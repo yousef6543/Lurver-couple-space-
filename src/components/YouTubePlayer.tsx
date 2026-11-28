@@ -5,6 +5,8 @@ import {
   shouldSeekForDrift,
   type RoomPlaybackState,
 } from '../utils/musicSyncLogic';
+import { useAudioRemix } from '../context/AudioRemixContext';
+import { snapYouTubePlaybackRate } from '../utils/audioRemixLogic';
 
 declare global {
   interface Window {
@@ -48,6 +50,7 @@ export interface YTPlayerInstance {
   mute: () => void;
   unMute: () => void;
   isMuted: () => boolean;
+  setPlaybackRate?: (suggestedRate: number) => void;
   destroy: () => void;
 }
 
@@ -117,6 +120,7 @@ export function YouTubePlayer({
 }: YouTubePlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
+  const { remix } = useAudioRemix();
   const [apiReady, setApiReady] = useState(false);
   const [playerReady, setPlayerReady] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
@@ -296,6 +300,17 @@ export function YouTubePlayer({
     playback.version,
     getServerNow,
   ]);
+
+  // Sync Remix Studio playback speed to YouTube IFrame player
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!playerReady || !player || !playback.videoId) return;
+    try {
+      player.setPlaybackRate?.(snapYouTubePlaybackRate(remix.speed));
+    } catch {
+      // Ignore if current video does not expose playback rate control
+    }
+  }, [playerReady, playback.videoId, remix.speed]);
 
   // Continuous progress reporting & gentle drift check every 1s / 3s
   useEffect(() => {

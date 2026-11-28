@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Link2Off,
   MoonStar,
+  Palette,
   RotateCcw,
   ShieldCheck,
   Upload,
@@ -18,6 +19,7 @@ import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useWallpaper } from '../context/WallpaperContext';
+import { useAppearance } from '../context/AppearanceContext';
 import { SUPPORTED_CURRENCIES } from '../utils/currencyLogic';
 import type { UserGender } from '../utils/pairingLogic';
 import { LanguageSwitcher } from './LanguageSwitcher';
@@ -36,6 +38,7 @@ export function SettingsModal() {
   const { accountProfile, pairStatus, pairWithPartner, unpairPartner, updateAccountProfile } = useAuth();
   const { t } = useLanguage();
   const { activeWallpaper, setPickerOpen } = useWallpaper();
+  const { settings: appSettings, openAppearanceStudio } = useAppearance();
 
   const [dateInput, setDateInput] = useState(state.anniversaryDate);
   const [nameInput, setNameInput] = useState(accountProfile?.displayName || '');
@@ -288,6 +291,40 @@ export function SettingsModal() {
               />
             </label>
           </div>
+        </div>
+
+        {/* Appearance, Glass & Motion Studio */}
+        <div
+          className="p-4 rounded-2xl border flex items-center justify-between gap-3"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <div className="min-w-0">
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+              style={{ color: 'var(--mut)' }}
+            >
+              <Palette className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+              <span>Appearance, Glass &amp; Motion</span>
+            </span>
+            <p className="text-sm font-extrabold truncate mt-1 capitalize">
+              {appSettings.themeMode} · {appSettings.glassStyle.replace('_', ' ')} glass
+            </p>
+            <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
+              Pure black, accent palette, fonts, dock animation &amp; haptics
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="settings-open-appearance-btn"
+            onClick={() => {
+              setSettingsOpen(false);
+              openAppearanceStudio('appearance');
+            }}
+            className="px-3.5 py-2 rounded-full text-xs font-extrabold shrink-0"
+            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+          >
+            Customize
+          </button>
         </div>
 
         {/* Background Wallpaper */}
