@@ -31,6 +31,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidLookupKey(key) {
+      return key is string && key.size() >= 6 && key.size() <= 80 && key.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPairCode(code) {
+      return code is string && code.size() == 9 && code.matches('^[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
     function isValidJoinCode(code) {
       return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
     }
@@ -43,6 +51,29 @@ service cloud.firestore {
       return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.*'));
     }
 
+    function isValidCurrency(code) {
+      return code is string && code.size() == 3 && code.matches('^[A-Z]{3}$');
+    }
+
+    function isValidHealthPrefs(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll([
+          'periodTrackingEnabled', 'sharePeriodWithPartner',
+          'generalHealthEnabled', 'shareGeneralHealthWithPartner'
+        ])
+        && prefs.keys().hasOnly([
+          'periodTrackingEnabled', 'sharePeriodWithPartner',
+          'generalHealthEnabled', 'shareGeneralHealthWithPartner',
+          'prayersEnabled', 'sharePrayersWithPartner'
+        ])
+        && prefs.periodTrackingEnabled is bool
+        && prefs.sharePeriodWithPartner is bool
+        && prefs.generalHealthEnabled is bool
+        && prefs.shareGeneralHealthWithPartner is bool
+        && (!('prayersEnabled' in prefs) || prefs.prayersEnabled is bool)
+        && (!('sharePrayersWithPartner' in prefs) || prefs.sharePrayersWithPartner is bool);
+    }
+
     function isRoomMemberDoc(roomData) {
       return isSignedIn() && (request.auth.uid in roomData.memberIds);
     }
@@ -53,12 +84,22 @@ service cloud.firestore {
         && (request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberIds);
     }
 
+    function isCoupleSpaceMember(spaceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/coupleSpaces/$(spaceId))
+        && (request.auth.uid in get(/databases/$(database)/documents/coupleSpaces/$(spaceId)).data.memberUids);
+    }
+
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'email', 'themePreference', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'email', 'themePreference', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'email', 'themePreference',
+          'pairCode', 'pairedWithUid', 'pairId', 'partnerSlot', 'gender',
+          'currency', 'preferences', 'createdAt', 'updatedAt'
+        ])
         && data.uid == userId
         && data.uid == request.auth.uid
         && isValidId(data.uid)
@@ -66,6 +107,122 @@ service cloud.firestore {
         && isHttpsOrEmpty(data.photoURL)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.themePreference in ['light', 'dark']
+        && (!('pairCode' in data) || isValidPairCode(data.pairCode))
+        && (!('pairedWithUid' in data) || data.pairedWithUid == null || isValidId(data.pairedWithUid))
+        && (!('pairId' in data) || data.pairId == null || isValidId(data.pairId))
+        && (!('partnerSlot' in data) || data.partnerSlot in ['Syasya', 'Yousef'])
+        && (!('gender' in data) || data.gender in ['female', 'male', 'other'])
+        && (!('currency' in data) || isValidCurrency(data.currency))
+        && (!('preferences' in data) || isValidHealthPrefs(data.preferences))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPairLookupEntry(data, lookupKey) {
+      return data.keys().hasAll([
+          'lookupKey', 'uid', 'displayName', 'photoURL', 'pairCode',
+          'gender', 'currency', 'activePairId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lookupKey', 'uid', 'displayName', 'photoURL', 'pairCode',
+          'gender', 'currency', 'activePairId', 'createdAt', 'updatedAt'
+        ])
+        && data.lookupKey == lookupKey
+        && isValidLookupKey(data.lookupKey)
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isHttpsOrEmpty(data.photoURL)
+        && isValidPairCode(data.pairCode)
+        && data.gender in ['female', 'male', 'other']
+        && isValidCurrency(data.currency)
+        && (data.activePairId == null || isValidId(data.activePairId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCouplePair(data, pairId) {
+      return data.keys().hasAll([
+          'pairId', 'memberUids', 'slotsByUid', 'members',
+          'createdByUid', 'pairedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'pairId', 'memberUids', 'slotsByUid', 'members',
+          'createdByUid', 'pairedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.pairId == pairId
+        && isValidId(data.pairId)
+        && data.memberUids is list
+        && data.memberUids.size() == 2
+        && isValidId(data.memberUids[0])
+        && isValidId(data.memberUids[1])
+        && data.memberUids[0] != data.memberUids[1]
+        && data.slotsByUid is map
+        && data.slotsByUid.size() == 2
+        && data.members is map
+        && data.members.size() == 2
+        && isValidId(data.createdByUid)
+        && data.pairedAt is number && data.pairedAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupleSpace(data, spaceId) {
+      return data.keys().hasAll([
+          'spaceId', 'memberUids', 'version', 'workspace',
+          'health', 'notifications', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'spaceId', 'memberUids', 'version', 'workspace',
+          'health', 'notifications', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.spaceId == spaceId
+        && isValidId(data.spaceId)
+        && data.memberUids is list
+        && data.memberUids.size() >= 1 && data.memberUids.size() <= 2
+        && isValidId(data.memberUids[0])
+        && (data.memberUids.size() == 1 || (isValidId(data.memberUids[1]) && data.memberUids[0] != data.memberUids[1]))
+        && data.version is int && data.version >= 1
+        && data.workspace is map
+        && data.health is map
+        && data.notifications is list && data.notifications.size() <= 60
+        && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOverlayNote(data, noteId) {
+      return data.keys().hasAll([
+          'id', 'author', 'authorUid', 'memberUids', 'theme', 'text', 'media',
+          'x', 'y', 'width', 'height', 'zIndex',
+          'layoutByPartner', 'visibilityByPartner',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'author', 'authorUid', 'memberUids', 'theme', 'text', 'media',
+          'x', 'y', 'width', 'height', 'zIndex',
+          'layoutByPartner', 'visibilityByPartner',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id == noteId
+        && isValidId(data.id)
+        && data.author in ['Syasya', 'Yousef']
+        && isValidId(data.authorUid)
+        && data.memberUids is list
+        && data.memberUids.size() >= 1 && data.memberUids.size() <= 2
+        && isValidId(data.memberUids[0])
+        && (data.memberUids.size() == 1 || (isValidId(data.memberUids[1]) && data.memberUids[0] != data.memberUids[1]))
+        && data.theme is string && data.theme.size() >= 1 && data.theme.size() <= 40
+        && data.text is string && data.text.size() <= 2000
+        && data.media is list && data.media.size() <= 8
+        && data.x is number && data.y is number
+        && data.width is number && data.width >= 180 && data.width <= 900
+        && data.height is number && data.height >= 160 && data.height <= 900
+        && data.zIndex is number && data.zIndex >= 0
+        && data.layoutByPartner is map
+        && data.visibilityByPartner is map
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -179,10 +336,172 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && request.auth.uid == userId
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'themePreference', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'themePreference', 'pairCode',
+          'pairedWithUid', 'pairId', 'partnerSlot', 'gender',
+          'currency', 'preferences', 'updatedAt'
+        ]);
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /pairDirectory/{lookupKey} — Exact-Key Non-Listable Partner Discovery
+    // -------------------------------------------------------------------------
+    match /pairDirectory/{lookupKey} {
+      allow get: if isVerified() && isValidLookupKey(lookupKey);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidLookupKey(lookupKey)
+        && isValidPairLookupEntry(incoming(), lookupKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidLookupKey(lookupKey)
+        && isValidPairLookupEntry(incoming(), lookupKey)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().lookupKey == existing().lookupKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'pairCode', 'gender', 'currency', 'activePairId', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidLookupKey(lookupKey)
+        && existing().uid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // /pairs/{pairId} — Authoritative 1-to-1 Couple Pairing Record
+    // -------------------------------------------------------------------------
+    match /pairs/{pairId} {
+      allow get: if isSignedIn() && isValidId(pairId) && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+      allow create: if isVerified()
+        && isValidId(pairId)
+        && isValidCouplePair(incoming(), pairId)
+        && (request.auth.uid in incoming().memberUids)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(pairId)
+        && isValidCouplePair(incoming(), pairId)
+        && (request.auth.uid in existing().memberUids)
+        && incoming().pairId == existing().pairId
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().pairedAt == existing().pairedAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['members', 'slotsByUid', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidId(pairId)
+        && (request.auth.uid in existing().memberUids);
+    }
+
+    // -------------------------------------------------------------------------
+    // /coupleSpaces/{spaceId} — Persistent Member-Isolated Shared Workspace
+    // -------------------------------------------------------------------------
+    match /coupleSpaces/{spaceId} {
+      allow get: if isSignedIn() && isValidId(spaceId) && (
+        (resource != null && (request.auth.uid in existing().memberUids))
+        || (
+          resource == null && (
+            spaceId == 'solo_' + request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/pairs/$(spaceId))
+              && (request.auth.uid in get(/databases/$(database)/documents/pairs/$(spaceId)).data.memberUids)
+            )
+          )
+        )
+      );
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(spaceId)
+        && isValidCoupleSpace(incoming(), spaceId)
+        && (request.auth.uid in incoming().memberUids)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().memberUids.size() == 1 && spaceId == 'solo_' + request.auth.uid && incoming().memberUids[0] == request.auth.uid)
+          || (
+            incoming().memberUids.size() == 2
+            && exists(/databases/$(database)/documents/pairs/$(spaceId))
+            && (request.auth.uid in get(/databases/$(database)/documents/pairs/$(spaceId)).data.memberUids)
+            && incoming().memberUids == get(/databases/$(database)/documents/pairs/$(spaceId)).data.memberUids
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(spaceId)
+        && isValidCoupleSpace(incoming(), spaceId)
+        && (request.auth.uid in existing().memberUids)
+        && incoming().spaceId == existing().spaceId
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == request.auth.uid
+        && incoming().version >= existing().version
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version', 'workspace', 'health', 'notifications', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // /coupleSpaces/{spaceId}/notes/{noteId} — Real-Time Floating Notes
+      // -----------------------------------------------------------------------
+      match /notes/{noteId} {
+        allow get: if isSignedIn() && isValidId(spaceId) && isValidId(noteId) && isCoupleSpaceMember(spaceId);
+        allow list: if isSignedIn() && isValidId(spaceId) && (request.auth.uid in existing().memberUids);
+        allow create: if isVerified()
+          && isValidId(spaceId)
+          && isValidId(noteId)
+          && isValidOverlayNote(incoming(), noteId)
+          && incoming().authorUid == request.auth.uid
+          && (request.auth.uid in incoming().memberUids)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isCoupleSpaceMember(spaceId)
+          && incoming().memberUids == get(/databases/$(database)/documents/coupleSpaces/$(spaceId)).data.memberUids;
+        allow update: if isVerified()
+          && isValidId(spaceId)
+          && isValidId(noteId)
+          && isValidOverlayNote(incoming(), noteId)
+          && incoming().id == existing().id
+          && incoming().authorUid == existing().authorUid
+          && incoming().author == existing().author
+          && incoming().memberUids == existing().memberUids
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isCoupleSpaceMember(spaceId)
+          && (
+            // Action 1: Author edits note content, theme, media, layout, or visibility
+            (
+              existing().authorUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'text', 'theme', 'media', 'x', 'y', 'width', 'height', 'zIndex',
+                'layoutByPartner', 'visibilityByPartner', 'updatedAtMs', 'updatedAt'
+              ])
+            )
+            // Action 2: Partner updates only their own layout or visibility (cannot edit author's text/media)
+            || (
+              existing().authorUid != request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'layoutByPartner', 'visibilityByPartner', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(spaceId)
+          && isValidId(noteId)
+          && existing().authorUid == request.auth.uid
+          && isCoupleSpaceMember(spaceId);
+      }
     }
 
     // -------------------------------------------------------------------------

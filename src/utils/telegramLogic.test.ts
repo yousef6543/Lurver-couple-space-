@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  decryptTelegramSession,
+  encryptTelegramSession,
+  filterTelegramDialogs,
+  getSafeInlineMediaContentType,
+  isSafeHttpUrl,
+  isValidTelegramPeerId,
+  normalizeTelegramCode,
+  normalizeTelegramPhone,
+  sanitizeDownloadFilename,
+  tokenizeTelegramText,
+  validateTelegramUploadPayload,
+  type TelegramDialogSummary,
+} from './telegramLogic';
+
+test('normalizeTelegramPhone validates E.164 international phone numbers', () => {
+  assert.equal(normalizeTelegramPhone('+20 100 123 4567'), '+201001234567');
+  assert.equal(normalizeTelegramPhone('60123456789'), '+60123456789');
+  assert.equal(normalizeTelegramPhone('123'), null);
+  assert.equal(normalizeTelegramPhone('not-a-phone'), null);
+});
+
+test('normalizeTelegramCode validates 4 to 8 digit codes', () => {
+  assert.equal(normalizeTelegramCode('12345'), '12345');
+  assert.equal(normalizeTelegramCode('12-345'), '12345');
+  assert.equal(normalizeTelegramCode('abc'), null);
+  assert.equal(normalizeTelegramCode('12'), null);
+});
+
+test('isValidTelegramPeerId accepts numeric IDs and valid usernames only', () => {
+  assert.equal(isValidTelegramPeerId('123456789'), true);
+  assert.equal(isValidTelegramPeerId('-1001987654321'), true);
+  assert.equal(isValidTelegramPeerId('@telegram'), true);
+  assert.equal(isValidTelegramPeerId('../etc/passwd'), false);
+  assert.equal(isValidTelegramPeerId(''), false);
+});
+
+test('tokenizeTelegramText safely extracts http/https links and blocks javascript URLs', () => {
+  const tokens = tokenizeTelegramText('Check https://telegram.org/apps, thanks!');
+  assert.equal(tokens.length, 3);
+  assert.deepEqual(tokens[1], {
+    type: 'link',
+    value: 'https://telegram.org/apps',
+    href: 'https://telegram.org/apps',
+  });
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('data:text/html,<h1>x</h1>'), false);
+  assert.equal(isSafeHttpUrl('https://t.me/test'), true);
+});
+
+test('filterTelegramDialogs filters by folder and search query', () => {
+  const dialogs: TelegramDialogSummary[] = [
+    {
+      peerId: '1',
+      title: 'Yousef',
+      username: 'yousef',
+      type: 'user',
+      unreadCount: 2,
+      pinned: true,
+      archived: false,
+      muted: false,
+      lastMessageText: 'Salam!',
+      lastMessageDate: 1000,
+      lastMessageOut: false,
+    },
+    {
+      peerId: '-1001',
+      title: 'Tech News',
+      username: 'technews',
+      type: 'channel',
+      unreadCount: 0,
+      pinned: false,
+      archived: false,
+      muted: true,
+      lastMessageText: 'Release notes',
+      lastMessageDate: 900,
+      lastMessageOut: false,
+    },
+  ];
+
+  assert.equal(filterTelegramDialogs(dialogs, 'all', '').length, 2);
+  assert.equal(filterTelegramDialogs(dialogs, 'unread', '').length, 1);
+  assert.equal(filterTelegramDialogs(dialogs, 'channel', '').length, 1);
+  assert.equal(filterTelegramDialogs(dialogs, 'all', 'salam').length, 1);
+  assert.equal(filterTelegramDialogs(dialogs, 'user', 'tech').length, 0);
+});
+
+test('getSafeInlineMediaContentType prevents inline HTML/SVG XSS', () => {
+  assert.equal(getSafeInlineMediaContentType('image/jpeg'), 'image/jpeg');
+  assert.equal(getSafeInlineMediaContentType('image/svg+xml'), 'application/octet-stream');
+  assert.equal(getSafeInlineMediaContentType('text/html; charset=utf-8'), 'application/octet-stream');
+  assert.equal(sanitizeDownloadFilename('../../evil\r\n.html'), '.._.._evil.html');
+});
+
+test('validateTelegramUploadPayload validates base64 buffers and enforces size cap', () => {
+  const b64 = Buffer.from('hello world').toString('base64');
+  const ok = validateTelegramUploadPayload({
+    fileName: 'note.txt',
+    mimeType: 'text/plain',
+    base64Data: b64,
+  });
+  assert.equal(ok.ok, true);
+  if (ok.ok) {
+    assert.equal(ok.buffer.toString('utf8'), 'hello world');
+    assert.equal(ok.mimeType, 'text/plain');
+  }
+
+  const bad = validateTelegramUploadPayload({
+    fileName: 'empty.txt',
+    mimeType: 'text/plain',
+    base64Data: '',
+  });
+  assert.equal(bad.ok, false);
+});
+
+test('encryptTelegramSession and decryptTelegramSession roundtrip securely', () => {
+  const secret = 'test-server-secret-value';
+  const sessionStr = '1BVtsOHwBu-sample-gramjs-session-string';
+  const encrypted = encryptTelegramSession(sessionStr, secret);
+  assert.notEqual(encrypted, sessionStr);
+  assert.equal(decryptTelegramSession(encrypted, secret), sessionStr);
+  assert.equal(decryptTelegramSession(encrypted, 'wrong-secret'), null);
+});

@@ -99,8 +99,12 @@ function notifyRestRoomsChanged() {
   for (const cb of restRoomsRefreshListeners) cb();
 }
 
+function canUseFirestoreForUser(user: SessionUserLike): boolean {
+  return Boolean(db && !user.isGuest && auth.currentUser && auth.currentUser.uid === user.uid);
+}
+
 export async function upsertUserProfile(user: SessionUserLike, themePreference: 'light' | 'dark'): Promise<void> {
-  if (!db || user.isGuest) return;
+  if (!db || !canUseFirestoreForUser(user)) return;
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
@@ -136,7 +140,7 @@ export async function createFirestoreMusicRoom(
 ): Promise<FirestoreRoomSummary> {
   const name = (rawName.trim() || 'Shared Music Room').slice(0, 80);
 
-  if (!db || user.isGuest) {
+  if (!db || !canUseFirestoreForUser(user)) {
     const token = await getToken();
     if (!token) throw new Error('Session expired. Please sign in or restart guest mode.');
     const resp = await fetch('/api/music/rooms', {
@@ -238,7 +242,7 @@ export async function joinFirestoreRoomByCode(
     throw new Error('Room join code must be 6–12 letters or numbers.');
   }
 
-  if (!db || user.isGuest) {
+  if (!db || !canUseFirestoreForUser(user)) {
     const token = await getToken();
     if (!token) throw new Error('Session expired. Please sign in or restart guest mode.');
     const resp = await fetch('/api/music/rooms/join', {
@@ -310,12 +314,13 @@ export async function updateMemberPresence(
   user: SessionUserLike,
   status: 'online' | 'offline'
 ): Promise<void> {
-  if (!db || user.isGuest) return;
-  if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+  if (!db || !canUseFirestoreForUser(user)) return;
   const path = `rooms/${roomId}/members/${user.uid}`;
   const ref = doc(db, 'rooms', roomId, 'members', user.uid);
   try {
     const snap = await getDoc(ref);
+    // Re-check auth after await in case signOut() completed while getDoc was in flight
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
     if (snap.exists()) {
       await updateDoc(ref, {
         displayName: safeDisplayName(user),
@@ -334,6 +339,8 @@ export async function updateMemberPresence(
       });
     }
   } catch (error) {
+    // Ignore expected permission cancellation if user signed out mid-flight
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -378,7 +385,7 @@ export async function addQueueItemToFirestore(
   user: SessionUserLike,
   item: MusicQueueItem
 ): Promise<void> {
-  if (!db || user.isGuest) return;
+  if (!db || !canUseFirestoreForUser(user)) return;
   const path = `rooms/${roomId}/queue/${item.id}`;
   try {
     await setDoc(doc(db, 'rooms', roomId, 'queue', item.id), {
@@ -402,11 +409,12 @@ export async function addQueueItemToFirestore(
 }
 
 export async function removeQueueItemFromFirestore(roomId: string, itemId: string): Promise<void> {
-  if (!db) return;
+  if (!db || !auth.currentUser) return;
   const path = `rooms/${roomId}/queue/${itemId}`;
   try {
     await deleteDoc(doc(db, 'rooms', roomId, 'queue', itemId));
   } catch (error) {
+    if (!auth.currentUser) return;
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -416,7 +424,7 @@ export async function persistQueueOrderToFirestore(
   orderedQueue: MusicQueueItem[]
 ): Promise<void> {
   const firestore = db;
-  if (!firestore) return;
+  if (!firestore || !auth.currentUser) return;
   const path = `rooms/${roomId}/queue`;
   const batch = writeBatch(firestore);
   orderedQueue.forEach((item, index) => {
@@ -425,6 +433,7 @@ export async function persistQueueOrderToFirestore(
   try {
     await batch.commit();
   } catch (error) {
+    if (!auth.currentUser) return;
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -435,7 +444,7 @@ export function subscribeUserRooms(
   onRooms: (rooms: FirestoreRoomSummary[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  if (!db || user.isGuest) {
+  if (!db || !canUseFirestoreForUser(user)) {
     let active = true;
     const fetchRooms = async () => {
       try {
@@ -518,6 +527,7 @@ export function subscribeUserRooms(
       onRooms(rooms);
     },
     (error) => {
+      if (!auth.currentUser) return;
       try {
         handleFirestoreError(error, OperationType.LIST, 'rooms');
       } catch (wrapped) {
@@ -536,7 +546,7 @@ export function subscribeRoomDetails(
     onError?: (err: Error) => void;
   }
 ): () => void {
-  if (!db) {
+  if (!db || !auth.currentUser) {
     return () => {};
   }
 
@@ -577,6 +587,7 @@ export function subscribeRoomDetails(
       });
     },
     (error) => {
+      if (!auth.currentUser) return;
       try {
         handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`);
       } catch (wrapped) {
@@ -602,6 +613,7 @@ export function subscribeRoomDetails(
       handlers.onMembers(members);
     },
     (error) => {
+      if (!auth.currentUser) return;
       try {
         handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/members`);
       } catch (wrapped) {
@@ -632,6 +644,7 @@ export function subscribeRoomDetails(
       handlers.onQueue(items);
     },
     (error) => {
+      if (!auth.currentUser) return;
       try {
         handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/queue`);
       } catch (wrapped) {

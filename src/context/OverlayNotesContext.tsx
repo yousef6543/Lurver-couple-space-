@@ -33,6 +33,14 @@ import {
   fetchCoupleSpaceState,
   updateCoupleNotePartnerStateRemote,
 } from '../services/coupleSyncClient';
+import {
+  createOverlayNoteFirestore,
+  deleteOverlayNoteFirestore,
+  editOverlayNoteAuthorFirestore,
+  subscribeOverlayNotesFirestore,
+  updateOverlayNotePartnerStateFirestore,
+} from '../services/coupleFirestore';
+import { buildSoloSpaceId } from '../utils/coupleFirestoreLogic';
 
 interface OverlayNotesContextValue {
   notes: OverlayNote[];
@@ -64,7 +72,7 @@ const CHANNEL_NAME = 'syasya-yousef-overlay-notes';
 
 export function OverlayNotesProvider({ children }: { children: React.ReactNode }) {
   const { activePartner, showToast, addMemory } = useSpace();
-  const { user, pairStatus, getIdToken } = useAuth();
+  const { user, accountProfile, pairStatus, useFirestoreSync, getIdToken } = useAuth();
   const [notes, setNotes] = useState<OverlayNote[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -76,6 +84,27 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
   notesRef.current = notes;
   const activePartnerRef = useRef(activePartner);
   activePartnerRef.current = activePartner;
+
+  const activeSpaceId =
+    user && !user.isGuest
+      ? pairStatus?.paired && pairStatus.pairId
+        ? pairStatus.pairId
+        : buildSoloSpaceId(user.uid)
+      : null;
+  const activeMemberUidsKey =
+    user && !user.isGuest
+      ? pairStatus?.paired && pairStatus.partner?.uid
+        ? [user.uid, pairStatus.partner.uid].sort().join(',')
+        : user.uid
+      : '';
+  const useFirestoreSyncRef = useRef(useFirestoreSync);
+  useFirestoreSyncRef.current = useFirestoreSync;
+  const activeSpaceIdRef = useRef<string | null>(activeSpaceId);
+  activeSpaceIdRef.current = activeSpaceId;
+  const activeMemberUidsRef = useRef<string[]>(activeMemberUidsKey ? activeMemberUidsKey.split(',') : []);
+  activeMemberUidsRef.current = activeMemberUidsKey ? activeMemberUidsKey.split(',') : [];
+  const userRef = useRef(user);
+  userRef.current = user;
 
   const clampNotesForViewport = useCallback((list: OverlayNote[]): OverlayNote[] => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
@@ -133,7 +162,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     };
   }, [clampNotesForViewport]);
 
-  // Fetch authoritative shared notes from server strictly for the authenticated account/pair
+  // Fetch / subscribe authoritative shared notes strictly for the authenticated account/pair
   useEffect(() => {
     if (!user || user.isGuest) {
       setNotes([]);
@@ -142,6 +171,27 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       setLoaded(true);
       return;
     }
+
+    if (useFirestoreSync) {
+      if (!accountProfile || accountProfile.uid !== user.uid || !activeSpaceId) {
+        return;
+      }
+      const unsub = subscribeOverlayNotesFirestore({
+        spaceId: activeSpaceId,
+        callerUid: user.uid,
+        onNotes: (incoming) => {
+          const clamped = clampNotesForViewport(incoming);
+          setNotes(clamped);
+          setLoaded(true);
+        },
+        onError: (err) => {
+          console.error('Firestore notes sync error:', err);
+          setLoaded(true);
+        },
+      });
+      return () => unsub();
+    }
+
     let cancelled = false;
     void (async () => {
       const token = await getIdToken().catch(() => null);
@@ -155,7 +205,16 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     return () => {
       cancelled = true;
     };
-  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, clampNotesForViewport]);
+  }, [
+    user?.uid,
+    user?.isGuest,
+    accountProfile?.uid,
+    useFirestoreSync,
+    activeSpaceId,
+    pairStatus?.pairId,
+    getIdToken,
+    clampNotesForViewport,
+  ]);
 
   // Re-clamp visible notes on window resize so nothing gets stranded off-screen
   useEffect(() => {
@@ -221,6 +280,19 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       showToast(`Left a new note as ${user?.displayName || activePartner}`);
 
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current && userRef.current) {
+          try {
+            await createOverlayNoteFirestore({
+              spaceId: activeSpaceIdRef.current,
+              memberUids: activeMemberUidsRef.current,
+              callerUid: userRef.current.uid,
+              note: createdNote,
+            });
+          } catch (err) {
+            console.error('Firestore create note failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         const res = await createCoupleNoteRemote(createdNote, { token });
@@ -253,6 +325,18 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       const timerId = window.setTimeout(() => {
         textSyncTimersRef.current.delete(id);
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current) {
+            try {
+              await editOverlayNoteAuthorFirestore({
+                spaceId: activeSpaceIdRef.current,
+                noteId: id,
+                patch: { text },
+              });
+            } catch (err) {
+              console.error('Firestore edit note text failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           const res = await editCoupleNoteRemote(id, { text }, { token });
@@ -283,6 +367,18 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       );
 
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current) {
+          try {
+            await editOverlayNoteAuthorFirestore({
+              spaceId: activeSpaceIdRef.current,
+              noteId: id,
+              patch: { theme },
+            });
+          } catch (err) {
+            console.error('Firestore edit note theme failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         const res = await editCoupleNoteRemote(id, { theme }, { token });
@@ -360,6 +456,18 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         );
 
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current) {
+            try {
+              await editOverlayNoteAuthorFirestore({
+                spaceId: activeSpaceIdRef.current,
+                noteId: id,
+                patch: { media: nextMedia },
+              });
+            } catch (err) {
+              console.error('Firestore add note media failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           const res = await editCoupleNoteRemote(id, { media: nextMedia }, { token });
@@ -396,6 +504,18 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       );
 
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current) {
+          try {
+            await editOverlayNoteAuthorFirestore({
+              spaceId: activeSpaceIdRef.current,
+              noteId: id,
+              patch: { media: nextMedia },
+            });
+          } catch (err) {
+            console.error('Firestore remove note media failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         await editCoupleNoteRemote(id, { media: nextMedia }, { token });
@@ -409,18 +529,34 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
       let clampedPos: { x: number; y: number } | null = null;
+      let updatedNote: OverlayNote | null = null;
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
           const current = getNoteLayoutForPartner(n, activePartner);
           const pos = clampNotePosition(x, y, current.width, current.height, vw, vh);
           clampedPos = pos;
-          return setOverlayNoteLayoutForPartner(n, activePartner, { x: pos.x, y: pos.y });
+          updatedNote = setOverlayNoteLayoutForPartner(n, activePartner, { x: pos.x, y: pos.y });
+          return updatedNote;
         })
       );
       if (clampedPos) {
         const pos = clampedPos as { x: number; y: number };
+        const noteSnapshot = updatedNote || notesRef.current.find((n) => n.id === id) || null;
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current && noteSnapshot) {
+            try {
+              await updateOverlayNotePartnerStateFirestore({
+                spaceId: activeSpaceIdRef.current,
+                note: noteSnapshot,
+                partnerSlot: activePartner,
+                patch: { x: pos.x, y: pos.y },
+              });
+            } catch (err) {
+              console.error('Firestore move note failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           await updateCoupleNotePartnerStateRemote(id, { x: pos.x, y: pos.y }, { token });
@@ -435,6 +571,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
       let nextPatch: { x: number; y: number; width: number; height: number } | null = null;
+      let updatedNote: OverlayNote | null = null;
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
@@ -442,12 +579,27 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
           const size = clampNoteSize(width, height, vw, vh);
           const pos = clampNotePosition(current.x, current.y, size.width, size.height, vw, vh);
           nextPatch = { ...size, ...pos };
-          return setOverlayNoteLayoutForPartner(n, activePartner, nextPatch);
+          updatedNote = setOverlayNoteLayoutForPartner(n, activePartner, nextPatch);
+          return updatedNote;
         })
       );
       if (nextPatch) {
         const patch = nextPatch;
+        const noteSnapshot = updatedNote || notesRef.current.find((n) => n.id === id) || null;
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current && noteSnapshot) {
+            try {
+              await updateOverlayNotePartnerStateFirestore({
+                spaceId: activeSpaceIdRef.current,
+                note: noteSnapshot,
+                partnerSlot: activePartner,
+                patch,
+              });
+            } catch (err) {
+              console.error('Firestore resize note failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           await updateCoupleNotePartnerStateRemote(id, patch, { token });
@@ -460,18 +612,35 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
   const bringToFront = useCallback(
     (id: string) => {
       let nextZ: number | null = null;
+      let updatedNote: OverlayNote | null = null;
       commitNotes((prev) => {
         const maxZ = prev.reduce((m, n) => Math.max(m, getNoteLayoutForPartner(n, activePartner).zIndex), 10);
         const target = prev.find((n) => n.id === id);
         if (!target || getNoteLayoutForPartner(target, activePartner).zIndex >= maxZ) return prev;
         nextZ = maxZ + 1;
-        return prev.map((n) =>
-          n.id === id ? setOverlayNoteLayoutForPartner(n, activePartner, { zIndex: nextZ! }) : n
-        );
+        return prev.map((n) => {
+          if (n.id !== id) return n;
+          updatedNote = setOverlayNoteLayoutForPartner(n, activePartner, { zIndex: nextZ! });
+          return updatedNote;
+        });
       });
       if (nextZ !== null) {
         const zIndex = nextZ;
+        const noteSnapshot = updatedNote || notesRef.current.find((n) => n.id === id) || null;
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current && noteSnapshot) {
+            try {
+              await updateOverlayNotePartnerStateFirestore({
+                spaceId: activeSpaceIdRef.current,
+                note: noteSnapshot,
+                partnerSlot: activePartner,
+                patch: { zIndex },
+              });
+            } catch (err) {
+              console.error('Firestore bringToFront note failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           await updateCoupleNotePartnerStateRemote(id, { zIndex }, { token });
@@ -483,12 +652,33 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
 
   const setNoteVisibility = useCallback(
     (id: string, visibility: OverlayNoteVisibility) => {
-      commitNotes((prev) => prev.map((n) => (n.id === id ? setOverlayNoteVisibility(n, activePartner, visibility) : n)));
+      let updatedNote: OverlayNote | null = null;
+      commitNotes((prev) =>
+        prev.map((n) => {
+          if (n.id !== id) return n;
+          updatedNote = setOverlayNoteVisibility(n, activePartner, visibility);
+          return updatedNote;
+        })
+      );
       if (visibility === 'read') showToast('Marked as read & hidden from screen');
       else if (visibility === 'saved') showToast('Saved for later & hidden from screen');
       else showToast('Note restored to screen');
 
+      const noteSnapshot = updatedNote || notesRef.current.find((n) => n.id === id) || null;
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current && noteSnapshot) {
+          try {
+            await updateOverlayNotePartnerStateFirestore({
+              spaceId: activeSpaceIdRef.current,
+              note: noteSnapshot,
+              partnerSlot: activePartner,
+              patch: { visibility },
+            });
+          } catch (err) {
+            console.error('Firestore setNoteVisibility failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         await updateCoupleNotePartnerStateRemote(id, { visibility }, { token });
@@ -509,6 +699,17 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       showToast('Note deleted');
 
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current) {
+          try {
+            await deleteOverlayNoteFirestore({
+              spaceId: activeSpaceIdRef.current,
+              noteId: id,
+            });
+          } catch (err) {
+            console.error('Firestore delete note failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         const res = await deleteCoupleNoteRemote(id, { token });

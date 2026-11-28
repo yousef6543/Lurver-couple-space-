@@ -8,12 +8,16 @@ import {
   type SharedMemory,
   type SharedTask,
   type StudySessionLog,
-} from '../utils/spaceLogic';
+} from '../utils/spaceLogic.ts';
 import {
   createEmptyHealthState,
   createSeedHealthState,
   type SharedHealthState,
-} from '../utils/healthCareLogic';
+} from '../utils/healthCareLogic.ts';
+import {
+  createEmptyPrayersState,
+  type SharedPrayersState,
+} from '../utils/prayerLogic.ts';
 
 export interface ChatMessage {
   id: string;
@@ -64,6 +68,7 @@ export interface SharedSpaceState {
   activities: ActivityUpdate[];
   chat: ChatStoreState;
   scratchpad: ScratchpadState;
+  prayers?: SharedPrayersState;
   health: SharedHealthState;
 }
 
@@ -90,6 +95,7 @@ export function createEmptyWorkspacePayload(): WorkspaceSyncPayload {
       updatedBy: 'Syasya',
       updatedAt: 0,
     },
+    prayers: createEmptyPrayersState(),
   };
 }
 
@@ -344,6 +350,7 @@ export function createSeedState(now: Date = new Date()): SharedSpaceState {
       updatedBy: 'Syasya',
       updatedAt: nowMs - 1800000,
     },
+    prayers: createEmptyPrayersState(),
     health: createSeedHealthState(now),
   };
 }

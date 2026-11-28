@@ -1,4 +1,4 @@
-import { toIsoDate, type PartnerName } from './spaceLogic';
+import { toIsoDate, type PartnerName } from './spaceLogic.ts';
 
 // ============================================================================
 // 1. PERIOD & CYCLE TRACKING TYPES & PURE ALGORITHMS

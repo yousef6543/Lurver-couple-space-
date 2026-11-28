@@ -69,6 +69,7 @@ export function useMusicRoomSync({ room, user, getIdToken, onNotify }: UseMusicR
   // 1. Firestore real-time subscription (only attach for Firebase Google users when Firestore DB is enabled)
   useEffect(() => {
     if (!room?.roomId || !user || user.isGuest || !isConfirmedMember) return;
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
     const roomId = room.roomId;
 
     void updateMemberPresence(roomId, user, 'online').catch(() => {

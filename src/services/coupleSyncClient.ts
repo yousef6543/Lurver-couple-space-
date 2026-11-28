@@ -204,6 +204,27 @@ export async function markCoupleNotificationsReadRemote(
   }
 }
 
+export async function sendPrayerReminderRemote(
+  payload: { headline: string; detail: string },
+  auth: CoupleRequestAuth
+): Promise<{ notification?: CoupleNotification; notifications?: CoupleNotification[] } | null> {
+  if (!auth.token) return null;
+  try {
+    const resp = await fetch('/api/couple/prayers/remind', {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as {
+      notification?: CoupleNotification;
+      notifications?: CoupleNotification[];
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function buildCoupleWebSocketUrl(token: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const params = new URLSearchParams({ token });

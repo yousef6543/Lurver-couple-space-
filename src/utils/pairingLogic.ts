@@ -1,4 +1,4 @@
-import type { PartnerName } from './spaceLogic';
+import type { PartnerName } from './spaceLogic.ts';
 
 export type UserGender = 'female' | 'male' | 'other';
 
@@ -7,6 +7,8 @@ export interface AccountHealthPrivacy {
   sharePeriodWithPartner: boolean;
   generalHealthEnabled: boolean;
   shareGeneralHealthWithPartner: boolean;
+  prayersEnabled?: boolean;
+  sharePrayersWithPartner?: boolean;
 }
 
 export const DEFAULT_HEALTH_PRIVACY: AccountHealthPrivacy = {
@@ -14,6 +16,8 @@ export const DEFAULT_HEALTH_PRIVACY: AccountHealthPrivacy = {
   sharePeriodWithPartner: false,
   generalHealthEnabled: false,
   shareGeneralHealthWithPartner: false,
+  prayersEnabled: false,
+  sharePrayersWithPartner: false,
 };
 
 export const CANCER_CARE_AUTHORIZED_EMAILS = [
@@ -29,11 +33,14 @@ export function normalizeGender(raw: unknown): UserGender {
 
 export function sanitizeHealthPrivacy(raw: unknown): AccountHealthPrivacy {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const prayersEnabled = Boolean(obj.prayersEnabled);
   return {
     periodTrackingEnabled: Boolean(obj.periodTrackingEnabled),
     sharePeriodWithPartner: Boolean(obj.sharePeriodWithPartner),
     generalHealthEnabled: Boolean(obj.generalHealthEnabled),
     shareGeneralHealthWithPartner: Boolean(obj.shareGeneralHealthWithPartner),
+    prayersEnabled,
+    sharePrayersWithPartner: prayersEnabled ? Boolean(obj.sharePrayersWithPartner) : false,
   };
 }
 

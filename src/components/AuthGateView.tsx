@@ -1,16 +1,32 @@
 import React, { useState } from 'react';
-import { Coins, Heart, Lock, LogIn, Mail, Moon, ShieldCheck, Sun, User, UserPlus, Users } from 'lucide-react';
+import {
+  Coins,
+  Heart,
+  Lock,
+  LogIn,
+  Mail,
+  Moon,
+  MoonStar,
+  ShieldCheck,
+  Sun,
+  User,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSpace } from '../context/SpaceContext';
+import { useLanguage } from '../context/LanguageContext';
 import { DEFAULT_CURRENCY_CODE, SUPPORTED_CURRENCIES } from '../utils/currencyLogic';
 import type { UserGender } from '../utils/pairingLogic';
 import { BackgroundWallpaper } from './BackgroundWallpaper';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 type AuthMode = 'signin' | 'signup';
 
 export function AuthGateView() {
   const { signInWithEmail, registerWithEmail, signInWithGoogle, authError, clearAuthError } = useAuth();
   const { theme, setThemeMode } = useSpace();
+  const { t } = useLanguage();
 
   const [mode, setMode] = useState<AuthMode>('signin');
   const [displayName, setDisplayName] = useState('');
@@ -18,6 +34,7 @@ export function AuthGateView() {
   const [password, setPassword] = useState('');
   const [gender, setGender] = useState<UserGender | ''>('');
   const [currency, setCurrency] = useState<string>(DEFAULT_CURRENCY_CODE);
+  const [prayersEnabled, setPrayersEnabled] = useState(false); // Strictly OFF by default
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -34,31 +51,31 @@ export function AuthGateView() {
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setLocalError('Please enter a valid email address.');
+      setLocalError(t('auth.errEmail'));
       return;
     }
     if (mode === 'signup') {
       if (displayName.trim().length < 2) {
-        setLocalError('Please enter your name (at least 2 characters).');
+        setLocalError(t('auth.errName'));
         return;
       }
       if (!gender) {
-        setLocalError('Please choose your gender to personalize your space.');
+        setLocalError(t('auth.errGender'));
         return;
       }
       if (password.length < 8) {
-        setLocalError('Password must be at least 8 characters long.');
+        setLocalError(t('auth.errPasswordLen'));
         return;
       }
     } else if (!password) {
-      setLocalError('Please enter your password.');
+      setLocalError(t('auth.errPasswordReq'));
       return;
     }
 
     setSubmitting(true);
     try {
       if (mode === 'signup') {
-        await registerWithEmail(displayName, cleanEmail, password, gender as UserGender, currency);
+        await registerWithEmail(displayName, cleanEmail, password, gender as UserGender, currency, prayersEnabled);
       } else {
         await signInWithEmail(cleanEmail, password);
       }
@@ -87,36 +104,30 @@ export function AuthGateView() {
     >
       <BackgroundWallpaper />
 
-      {/* Top-right visual theme toggle (does not authenticate or switch accounts) */}
-      <div className="fixed top-4 right-4 z-20 flex items-center gap-2">
+      {/* Top-end language selector + theme toggle */}
+      <div className="fixed top-4 end-4 z-30 flex items-center gap-2">
+        <LanguageSwitcher variant="glass" testId="auth-language-btn" />
         <button
           type="button"
           onClick={() => setThemeMode(theme === 'dark' ? 'light' : 'dark')}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          aria-label={theme === 'dark' ? t('theme.light') : t('theme.dark')}
           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold text-white bg-black/30 hover:bg-black/45 border border-white/30 backdrop-blur-md transition-colors"
         >
           {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+          <span className="hidden sm:inline">{theme === 'dark' ? t('theme.light') : t('theme.dark')}</span>
         </button>
       </div>
 
-      <main className="relative z-10 w-full max-w-[440px]">
+      <main className="relative z-10 w-full max-w-[440px] pt-12 sm:pt-0">
         <div className="text-center mb-6 text-white [text-shadow:0_2px_16px_rgba(0,0,0,0.38)]">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-black/30 border border-white/35 backdrop-blur-md shadow-xl mb-3">
             <Heart className="w-7 h-7 text-white" />
           </div>
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
-            Private Couple Space
-          </h1>
-          <p className="text-sm sm:text-[15px] font-medium text-white/90 mt-1.5">
-            Sign in to enter your space and pair 1-to-1 with your partner.
-          </p>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">{t('auth.title')}</h1>
+          <p className="text-sm sm:text-[15px] font-medium text-white/90 mt-1.5">{t('auth.subtitle')}</p>
         </div>
 
-        <section
-          className="surface-card p-6 sm:p-7 space-y-5"
-          aria-label="Account sign in"
-        >
+        <section className="surface-card p-6 sm:p-7 space-y-5" aria-label={t('auth.signIn')}>
           {/* Mode Toggle */}
           <div
             className="grid grid-cols-2 p-1 rounded-full border"
@@ -136,7 +147,7 @@ export function AuthGateView() {
                 color: mode === 'signin' ? 'var(--acc-ink)' : 'var(--mut)',
               }}
             >
-              Sign In
+              {t('auth.signIn')}
             </button>
             <button
               type="button"
@@ -150,7 +161,7 @@ export function AuthGateView() {
                 color: mode === 'signup' ? 'var(--acc-ink)' : 'var(--mut)',
               }}
             >
-              Create Account
+              {t('auth.createAccount')}
             </button>
           </div>
 
@@ -178,11 +189,11 @@ export function AuthGateView() {
                     className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                     style={{ color: 'var(--mut)' }}
                   >
-                    Your Name
+                    {t('auth.yourName')}
                   </label>
                   <div className="relative">
                     <User
-                      className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                       style={{ color: 'var(--mut)' }}
                     />
                     <input
@@ -190,11 +201,11 @@ export function AuthGateView() {
                       data-testid="auth-name-input"
                       type="text"
                       autoComplete="name"
-                      placeholder="Your name"
+                      placeholder={t('auth.namePlaceholder')}
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
                       disabled={submitting}
-                      className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                      className="w-full ps-10 pe-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
                       style={{
                         background: 'var(--wall)',
                         borderColor: 'var(--line)',
@@ -211,11 +222,11 @@ export function AuthGateView() {
                       className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                       style={{ color: 'var(--mut)' }}
                     >
-                      Gender
+                      {t('auth.gender')}
                     </label>
                     <div className="relative">
                       <Users
-                        className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                         style={{ color: 'var(--mut)' }}
                       />
                       <select
@@ -224,17 +235,17 @@ export function AuthGateView() {
                         value={gender}
                         onChange={(e) => setGender(e.target.value as UserGender | '')}
                         disabled={submitting}
-                        className="w-full pl-10 pr-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                        className="w-full ps-10 pe-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
                         style={{
                           background: 'var(--wall)',
                           borderColor: 'var(--line)',
                           color: 'var(--ink)',
                         }}
                       >
-                        <option value="">Choose gender</option>
-                        <option value="female">Female</option>
-                        <option value="male">Male</option>
-                        <option value="other">Other</option>
+                        <option value="">{t('auth.chooseGender')}</option>
+                        <option value="female">{t('auth.female')}</option>
+                        <option value="male">{t('auth.male')}</option>
+                        <option value="other">{t('auth.other')}</option>
                       </select>
                     </div>
                   </div>
@@ -245,11 +256,11 @@ export function AuthGateView() {
                       className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                       style={{ color: 'var(--mut)' }}
                     >
-                      Preferred Currency
+                      {t('auth.currency')}
                     </label>
                     <div className="relative">
                       <Coins
-                        className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                         style={{ color: 'var(--mut)' }}
                       />
                       <select
@@ -258,7 +269,7 @@ export function AuthGateView() {
                         value={currency}
                         onChange={(e) => setCurrency(e.target.value)}
                         disabled={submitting}
-                        className="w-full pl-10 pr-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                        className="w-full ps-10 pe-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
                         style={{
                           background: 'var(--wall)',
                           borderColor: 'var(--line)',
@@ -283,11 +294,11 @@ export function AuthGateView() {
                 className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                 style={{ color: 'var(--mut)' }}
               >
-                Email Address
+                {t('auth.email')}
               </label>
               <div className="relative">
                 <Mail
-                  className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   style={{ color: 'var(--mut)' }}
                 />
                 <input
@@ -299,7 +310,7 @@ export function AuthGateView() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={submitting}
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                  className="w-full ps-10 pe-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
                   style={{
                     background: 'var(--wall)',
                     borderColor: 'var(--line)',
@@ -315,11 +326,11 @@ export function AuthGateView() {
                 className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                 style={{ color: 'var(--mut)' }}
               >
-                Password
+                {t('auth.password')}
               </label>
               <div className="relative">
                 <Lock
-                  className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   style={{ color: 'var(--mut)' }}
                 />
                 <input
@@ -327,11 +338,11 @@ export function AuthGateView() {
                   data-testid="auth-password-input"
                   type="password"
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  placeholder={mode === 'signup' ? 'At least 8 characters' : 'Enter your password'}
+                  placeholder={mode === 'signup' ? t('auth.passwordNewPlaceholder') : t('auth.passwordPlaceholder')}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={submitting}
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                  className="w-full ps-10 pe-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
                   style={{
                     background: 'var(--wall)',
                     borderColor: 'var(--line)',
@@ -340,6 +351,31 @@ export function AuthGateView() {
                 />
               </div>
             </div>
+
+            {mode === 'signup' && (
+              <label
+                className="flex items-start gap-2.5 p-3 rounded-2xl border cursor-pointer text-xs"
+                style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="auth-prayers-optin"
+                  checked={prayersEnabled}
+                  onChange={(e) => setPrayersEnabled(e.target.checked)}
+                  disabled={submitting}
+                  className="mt-0.5 w-4 h-4 accent-[#0d7c66] shrink-0"
+                />
+                <span className="space-y-0.5">
+                  <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--ink)' }}>
+                    <MoonStar className="w-3.5 h-3.5 text-[#0d7c66] shrink-0" />
+                    <span>{t('auth.prayersOptInLabel')}</span>
+                  </span>
+                  <span className="block text-[11px] leading-relaxed" style={{ color: 'var(--mut)' }}>
+                    {t('auth.prayersOptInHint')}
+                  </span>
+                </span>
+              </label>
+            )}
 
             <button
               type="submit"
@@ -351,12 +387,12 @@ export function AuthGateView() {
               {mode === 'signup' ? (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  <span>{submitting ? 'Creating account…' : 'Create Account'}</span>
+                  <span>{submitting ? t('auth.creatingAccount') : t('auth.createAccount')}</span>
                 </>
               ) : (
                 <>
                   <LogIn className="w-4 h-4" />
-                  <span>{submitting ? 'Signing in…' : 'Sign In'}</span>
+                  <span>{submitting ? t('auth.signingIn') : t('auth.signIn')}</span>
                 </>
               )}
             </button>
@@ -365,7 +401,7 @@ export function AuthGateView() {
           <div className="flex items-center gap-3">
             <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
             <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-              or
+              {t('common.or')}
             </span>
             <div className="flex-1 h-px" style={{ background: 'var(--line)' }} />
           </div>
@@ -400,7 +436,7 @@ export function AuthGateView() {
                 d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.94 1.19 15.23 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
               />
             </svg>
-            <span>Continue with Google</span>
+            <span>{t('auth.continueGoogle')}</span>
           </button>
 
           <div
@@ -409,8 +445,9 @@ export function AuthGateView() {
           >
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--acc)' }} />
             <span>
-              Each person signs into their own private account and can pair with{' '}
-              <strong style={{ color: 'var(--ink)' }}>one partner only</strong>. You can never access or edit another user’s account.
+              {t('auth.privacyPrefix')}{' '}
+              <strong style={{ color: 'var(--ink)' }}>{t('auth.privacyStrong')}</strong>
+              {t('auth.privacySuffix')}
             </span>
           </div>
         </section>

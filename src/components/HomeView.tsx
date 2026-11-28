@@ -24,6 +24,7 @@ import {
 } from '../utils/spaceLogic';
 import { formatSingleCurrency } from '../utils/currencyLogic';
 import { TopBar } from './TopBar';
+import { PrayerHomeWidget } from './PrayerHomeWidget';
 
 export function HomeView() {
   const {
@@ -100,6 +101,9 @@ export function HomeView() {
           Today is better when planned together.
         </p>
       </section>
+
+      {/* Strictly opt-in Muslim Prayer Widget (renders null unless user enabled Prayers) */}
+      <PrayerHomeWidget />
 
       {/* 4 Live KPI Stat Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -7,7 +7,14 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, googleProvider, hasFirestoreDb, youtubeGoogleProvider } from '../firebase';
-import { upsertUserProfile } from '../services/musicRoomFirestore';
+import {
+  ensureFirestoreUserAccount,
+  pairWithPartnerFirestore,
+  subscribeUserAndPairFirestore,
+  unpairPartnerFirestore,
+  updateFirestoreUserProfile,
+} from '../services/coupleFirestore';
+import { shouldIgnorePairRegression } from '../utils/coupleFirestoreLogic';
 import type {
   AccountHealthPrivacy,
   PairStatusPayload,
@@ -32,6 +39,27 @@ interface PasswordSession {
 // Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
 let cachedYouTubeAccessToken: string | null = null;
 let cachedAccessTokenUid: string | null = null;
+
+function readDismissedPairingForUid(uid: string): boolean {
+  try {
+    return sessionStorage.getItem(`ss-pair-dismissed-${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeDismissedPairingForUid(uid: string | null | undefined, dismissed: boolean) {
+  if (!uid) return;
+  try {
+    if (dismissed) {
+      sessionStorage.setItem(`ss-pair-dismissed-${uid}`, '1');
+    } else {
+      sessionStorage.removeItem(`ss-pair-dismissed-${uid}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function mapFirebaseUser(fbUser: User): AppSessionUser {
   return {
@@ -66,6 +94,7 @@ interface AuthContextValue {
   user: AppSessionUser | null;
   accountProfile: PublicAccountProfile | null;
   pairStatus: PairStatusPayload | null;
+  useFirestoreSync: boolean;
   canAccessCancerCare: boolean;
   pairingDismissedForSession: boolean;
   isGuest: boolean;
@@ -79,13 +108,18 @@ interface AuthContextValue {
     email: string,
     password: string,
     gender?: UserGender,
-    currency?: string
+    currency?: string,
+    prayersEnabled?: boolean
   ) => Promise<boolean>;
   updateAccountProfile: (patch: AccountProfilePatch) => Promise<{ ok: boolean; error?: string }>;
   pairWithPartner: (codeOrEmail: string) => Promise<{ ok: boolean; error?: string }>;
   unpairPartner: () => Promise<{ ok: boolean; error?: string }>;
   refreshPairStatus: () => Promise<void>;
-  applyLivePairUpdate: (profile: PublicAccountProfile, nextPairStatus: PairStatusPayload) => void;
+  applyLivePairUpdate: (
+    profile: PublicAccountProfile,
+    nextPairStatus: PairStatusPayload,
+    source?: 'init' | 'pair_updated' | 'explicit'
+  ) => void;
   dismissPairingForSession: () => void;
   reopenPairingScreen: () => void;
   continueAsGuest: (displayName?: string) => Promise<AppSessionUser | null>;
@@ -111,6 +145,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const passwordSessionRef = useRef<PasswordSession | null>(null);
   passwordSessionRef.current = passwordSession;
+  const accountProfileRef = useRef<PublicAccountProfile | null>(null);
+  accountProfileRef.current = accountProfile;
+  const pairStatusRef = useRef<PairStatusPayload | null>(null);
+  pairStatusRef.current = pairStatus;
+  const lastFirebaseUidRef = useRef<string | null>(null);
+
+  const useFirestoreSync = Boolean(firebaseUser && hasFirestoreDb);
 
   const hydrateGoogleAccountFromServer = useCallback(async (fbUser: User) => {
     setHydratingAccount(true);
@@ -139,10 +180,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseUser(fbUser);
       setFirebaseInitDone(true);
+
       if (fbUser) {
-        // Real Google sign-in replaces any in-memory password session
+        const uidChanged = lastFirebaseUidRef.current !== fbUser.uid;
+        lastFirebaseUidRef.current = fbUser.uid;
         setPasswordSession(null);
-        setPairingDismissedForSession(false);
+
+        if (uidChanged) {
+          setPairingDismissedForSession(readDismissedPairingForUid(fbUser.uid));
+        }
+
         if (cachedAccessTokenUid === fbUser.uid && cachedYouTubeAccessToken) {
           setYoutubeAccessToken(cachedYouTubeAccessToken);
         } else {
@@ -150,35 +197,86 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cachedAccessTokenUid = null;
           setYoutubeAccessToken(null);
         }
-        void hydrateGoogleAccountFromServer(fbUser);
-        if (hasFirestoreDb) {
-          const theme = (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light') as
-            | 'light'
-            | 'dark';
-          void upsertUserProfile(mapFirebaseUser(fbUser), theme).catch((err) => {
-            console.warn('User profile sync skipped:', err);
-          });
+
+        if (!hasFirestoreDb) {
+          void hydrateGoogleAccountFromServer(fbUser);
         }
       } else {
+        lastFirebaseUidRef.current = null;
         cachedYouTubeAccessToken = null;
         cachedAccessTokenUid = null;
         setYoutubeAccessToken(null);
         if (!passwordSessionRef.current) {
           setAccountProfile(null);
           setPairStatus(null);
+          setHydratingAccount(false);
         }
       }
     });
     return () => unsub();
   }, [hydrateGoogleAccountFromServer]);
 
-  const user: AppSessionUser | null = firebaseUser
+  // Real-time cloud persistence for Google Sign-In accounts via Firestore
+  useEffect(() => {
+    if (!firebaseUser || !hasFirestoreDb) return;
+    let cancelled = false;
+    setHydratingAccount(true);
+
+    const theme = (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light') as
+      | 'light'
+      | 'dark';
+
+    void ensureFirestoreUserAccount(firebaseUser, theme).catch((err) => {
+      console.error('Could not initialize cloud account profile:', err);
+    });
+
+    const unsub = subscribeUserAndPairFirestore(firebaseUser, {
+      onUpdate: (profile, nextPairStatus) => {
+        if (cancelled) return;
+        setAccountProfile(profile);
+        setPairStatus(nextPairStatus);
+        setHydratingAccount(false);
+      },
+      onError: (err) => {
+        if (cancelled) return;
+        console.error('Cloud pairing sync error:', err);
+        setHydratingAccount(false);
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [firebaseUser]);
+
+  const activeProfileForUser = firebaseUser
     ? accountProfile && accountProfile.uid === firebaseUser.uid
-      ? mapAccountProfileToSessionUser(accountProfile)
-      : mapFirebaseUser(firebaseUser)
+      ? accountProfile
+      : null
     : passwordSession
-      ? mapAccountProfileToSessionUser(accountProfile || passwordSession.profile)
+      ? accountProfile || passwordSession.profile
       : null;
+
+  const userUid = firebaseUser ? firebaseUser.uid : activeProfileForUser?.uid ?? null;
+  const userDisplayName = activeProfileForUser?.displayName ?? firebaseUser?.displayName ?? null;
+  const userEmail = activeProfileForUser?.email ?? firebaseUser?.email ?? null;
+  const userPhotoURL = activeProfileForUser?.photoURL ?? firebaseUser?.photoURL ?? null;
+  const userProvider: 'password' | 'google' | undefined = firebaseUser
+    ? 'google'
+    : activeProfileForUser?.provider;
+
+  const user: AppSessionUser | null = useMemo(() => {
+    if (!userUid) return null;
+    return {
+      uid: userUid,
+      displayName: userDisplayName,
+      email: userEmail,
+      photoURL: userPhotoURL,
+      isGuest: false,
+      provider: userProvider,
+    };
+  }, [userUid, userDisplayName, userEmail, userPhotoURL, userProvider]);
 
   const loading = !firebaseInitDone || (Boolean(firebaseUser) && hydratingAccount && !accountProfile);
 
@@ -215,8 +313,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await signInWithPopup(auth, googleProvider);
       setPasswordSession(null);
-      setPairingDismissedForSession(false);
-      await hydrateGoogleAccountFromServer(result.user);
+      if (!hasFirestoreDb) {
+        await hydrateGoogleAccountFromServer(result.user);
+      }
       return mapFirebaseUser(result.user);
     } catch (err: unknown) {
       setAuthError(formatPopupError(err, false));
@@ -248,7 +347,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setPasswordSession({ token: data.token, profile: data.user });
       setAccountProfile(data.user);
       setPairStatus(data.pairStatus);
-      setPairingDismissedForSession(false);
+      setPairingDismissedForSession(readDismissedPairingForUid(data.user.uid));
       return true;
     } catch {
       setAuthError('Could not reach the server. Please try again.');
@@ -262,7 +361,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email: string,
       password: string,
       gender: UserGender = 'other',
-      currency = 'USD'
+      currency = 'USD',
+      prayersEnabled = false
     ): Promise<boolean> => {
       setAuthError(null);
       try {
@@ -275,6 +375,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             password,
             gender,
             currency,
+            prayersEnabled: Boolean(prayersEnabled),
           }),
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -293,6 +394,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPasswordSession({ token: data.token, profile: data.user });
         setAccountProfile(data.user);
         setPairStatus(data.pairStatus);
+        writeDismissedPairingForUid(data.user.uid, false);
         setPairingDismissedForSession(false);
         return true;
       } catch {
@@ -305,6 +407,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateAccountProfile = useCallback(
     async (patch: AccountProfilePatch): Promise<{ ok: boolean; error?: string }> => {
+      if (useFirestoreSync && accountProfileRef.current) {
+        try {
+          return await updateFirestoreUserProfile(accountProfileRef.current, patch);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not save your settings.',
+          };
+        }
+      }
+
       const token = await getIdToken().catch(() => null);
       if (!token) return { ok: false, error: 'Please sign in first.' };
       try {
@@ -334,10 +447,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Network error while updating settings.' };
       }
     },
-    [getIdToken]
+    [getIdToken, useFirestoreSync]
   );
 
   const refreshPairStatus = useCallback(async () => {
+    if (useFirestoreSync) {
+      // Firestore onSnapshot already keeps user profile and pairing live in real time
+      return;
+    }
     const token = await getIdToken().catch(() => null);
     if (!token) return;
     try {
@@ -350,15 +467,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user?: PublicAccountProfile;
         pairStatus?: PairStatusPayload;
       };
-      if (data.user) setAccountProfile(data.user);
-      if (data.pairStatus) setPairStatus(data.pairStatus);
+      if (data.user && data.pairStatus) {
+        if (
+          shouldIgnorePairRegression({
+            currentProfile: accountProfileRef.current,
+            currentPairStatus: pairStatusRef.current,
+            incomingProfile: data.user,
+            incomingPairStatus: data.pairStatus,
+            source: 'init',
+          })
+        ) {
+          return;
+        }
+        setAccountProfile(data.user);
+        setPairStatus(data.pairStatus);
+      }
     } catch {
       // Ignore transient network errors
     }
-  }, [getIdToken]);
+  }, [getIdToken, useFirestoreSync]);
 
   const pairWithPartner = useCallback(
     async (codeOrEmail: string): Promise<{ ok: boolean; error?: string }> => {
+      if (useFirestoreSync && accountProfileRef.current) {
+        try {
+          const res = await pairWithPartnerFirestore(accountProfileRef.current, codeOrEmail);
+          if (res.ok) {
+            writeDismissedPairingForUid(accountProfileRef.current.uid, false);
+            setPairingDismissedForSession(false);
+          }
+          return res;
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not link with that account.',
+          };
+        }
+      }
+
       const token = await getIdToken().catch(() => null);
       if (!token) return { ok: false, error: 'Please sign in first.' };
       try {
@@ -383,16 +529,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (passwordSessionRef.current) {
           setPasswordSession({ token: passwordSessionRef.current.token, profile: data.user });
         }
+        writeDismissedPairingForUid(data.user.uid, false);
         setPairingDismissedForSession(false);
         return { ok: true };
       } catch {
         return { ok: false, error: 'Network error while pairing. Please try again.' };
       }
     },
-    [getIdToken]
+    [getIdToken, useFirestoreSync]
   );
 
   const unpairPartner = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (useFirestoreSync && accountProfileRef.current) {
+      try {
+        const res = await unpairPartnerFirestore(accountProfileRef.current);
+        if (res.ok) {
+          writeDismissedPairingForUid(accountProfileRef.current.uid, false);
+          setPairingDismissedForSession(false);
+        }
+        return res;
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not unpair right now.',
+        };
+      }
+    }
+
     const token = await getIdToken().catch(() => null);
     if (!token) return { ok: false, error: 'Please sign in first.' };
     try {
@@ -413,31 +576,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (passwordSessionRef.current) {
         setPasswordSession({ token: passwordSessionRef.current.token, profile: data.user });
       }
+      writeDismissedPairingForUid(data.user.uid, false);
       setPairingDismissedForSession(false);
       return { ok: true };
     } catch {
       return { ok: false, error: 'Network error while unpairing.' };
     }
-  }, [getIdToken]);
+  }, [getIdToken, useFirestoreSync]);
 
   const applyLivePairUpdate = useCallback(
-    (profile: PublicAccountProfile, nextPairStatus: PairStatusPayload) => {
+    (
+      profile: PublicAccountProfile,
+      nextPairStatus: PairStatusPayload,
+      source: 'init' | 'pair_updated' | 'explicit' = 'explicit'
+    ) => {
+      if (useFirestoreSync) return;
+      if (
+        shouldIgnorePairRegression({
+          currentProfile: accountProfileRef.current,
+          currentPairStatus: pairStatusRef.current,
+          incomingProfile: profile,
+          incomingPairStatus: nextPairStatus,
+          source,
+        })
+      ) {
+        return;
+      }
       setAccountProfile(profile);
       setPairStatus(nextPairStatus);
       if (passwordSessionRef.current && passwordSessionRef.current.profile.uid === profile.uid) {
         setPasswordSession({ token: passwordSessionRef.current.token, profile });
       }
     },
-    []
+    [useFirestoreSync]
   );
 
   const dismissPairingForSession = useCallback(() => {
+    const uid = firebaseUser?.uid || passwordSessionRef.current?.profile.uid;
+    writeDismissedPairingForUid(uid, true);
     setPairingDismissedForSession(true);
-  }, []);
+  }, [firebaseUser?.uid]);
 
   const reopenPairingScreen = useCallback(() => {
+    const uid = firebaseUser?.uid || passwordSessionRef.current?.profile.uid;
+    writeDismissedPairingForUid(uid, false);
     setPairingDismissedForSession(false);
-  }, []);
+  }, [firebaseUser?.uid]);
 
   // Guest access is disabled for the couple workspace; users must sign in to their own account.
   const continueAsGuest = useCallback(async (): Promise<AppSessionUser | null> => {
@@ -468,6 +652,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    const uid = firebaseUser?.uid || passwordSessionRef.current?.profile.uid;
+    writeDismissedPairingForUid(uid, false);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
     setAuthError(null);
     cachedYouTubeAccessToken = null;
     cachedAccessTokenUid = null;
@@ -476,10 +665,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAccountProfile(null);
     setPairStatus(null);
     setPairingDismissedForSession(false);
-    if (auth.currentUser) {
-      await signOut(auth);
-    }
-  }, []);
+  }, [firebaseUser?.uid]);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
@@ -491,6 +677,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         accountProfile,
         pairStatus,
+        useFirestoreSync,
         canAccessCancerCare,
         pairingDismissedForSession,
         isGuest: false,

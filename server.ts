@@ -50,6 +50,7 @@ import {
   MAX_COUPLE_NOTIFICATIONS,
   createCoupleNotification,
   markNotificationsReadForPartner,
+  mergeNotificationLists,
   type CoupleNotification,
   type CoupleSpaceSyncSnapshot,
   type HealthHubTarget,
@@ -72,6 +73,12 @@ import {
   type StoredPairRecord,
   type UserGender,
 } from './src/utils/pairingLogic.ts';
+import { TelegramService } from './src/server/telegramService.ts';
+import {
+  getSafeInlineMediaContentType,
+  isValidTelegramPeerId,
+  validateTelegramUploadPayload,
+} from './src/utils/telegramLogic.ts';
 
 // -----------------------------------------------------------------------------
 // Config & Firebase Project Verification (No IAM required; uses Google X.509)
@@ -97,6 +104,9 @@ interface VerifiedUser {
 const GUEST_TOKEN_SECRET =
   process.env.GUEST_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const GUEST_SESSION_TTL_SEC = 24 * 60 * 60;
+const TELEGRAM_SESSION_SECRET =
+  process.env.TELEGRAM_SESSION_SECRET?.trim() || GUEST_TOKEN_SECRET;
+const telegramService = new TelegramService(TELEGRAM_SESSION_SECRET);
 
 function encodeBase64Url(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input;
@@ -1064,6 +1074,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
   // Allow larger payloads strictly for floating note photo/voice/audio and shared memories workspace endpoints
   app.use('/api/couple/notes', express.json({ limit: '20mb' }));
   app.use('/api/couple/workspace', express.json({ limit: '10mb' }));
+  app.use('/api/telegram/dialogs', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '256kb' }));
 
   // Health & Clock Sync
@@ -1107,6 +1118,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       password?: string;
       gender?: string;
       currency?: string;
+      prayersEnabled?: boolean;
     };
     const check = validateRegistrationInput({
       displayName: String(body.displayName || ''),
@@ -1130,6 +1142,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     const pairCode = generateUniquePairCode();
     const partnerSlot: PartnerName =
       resolvePartnerFromAccount(check.email, check.displayName) ?? 'Syasya';
+    const optInPrayers = Boolean(body.prayersEnabled);
 
     const account: StoredAccountRecord = {
       uid,
@@ -1145,7 +1158,11 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       passwordHash: hash,
       gender: normalizeGender(body.gender),
       currency: normalizeCurrencyCode(body.currency),
-      preferences: { ...DEFAULT_HEALTH_PRIVACY },
+      preferences: {
+        ...DEFAULT_HEALTH_PRIVACY,
+        prayersEnabled: optInPrayers,
+        sharePrayersWithPartner: optInPrayers,
+      },
       createdAt: Date.now(),
     };
 
@@ -1255,6 +1272,18 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
         nextPrefs.shareGeneralHealthWithPartner = body.preferences.shareGeneralHealthWithPartner;
         if (nextPrefs.shareGeneralHealthWithPartner) {
           nextPrefs.generalHealthEnabled = true;
+        }
+      }
+      if (typeof body.preferences.prayersEnabled === 'boolean') {
+        nextPrefs.prayersEnabled = body.preferences.prayersEnabled;
+        if (!nextPrefs.prayersEnabled) {
+          nextPrefs.sharePrayersWithPartner = false;
+        }
+      }
+      if (typeof body.preferences.sharePrayersWithPartner === 'boolean') {
+        nextPrefs.sharePrayersWithPartner = body.preferences.sharePrayersWithPartner;
+        if (nextPrefs.sharePrayersWithPartner) {
+          nextPrefs.prayersEnabled = true;
         }
       }
       account.preferences = nextPrefs;
@@ -2333,6 +2362,17 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
               updatedAt: typeof raw.scratchpad.updatedAt === 'number' ? raw.scratchpad.updatedAt : Date.now(),
             }
           : base.scratchpad,
+      prayers:
+        raw.prayers && typeof raw.prayers === 'object'
+          ? {
+              bySlot: raw.prayers.bySlot && typeof raw.prayers.bySlot === 'object' ? raw.prayers.bySlot : {},
+              reminders: Array.isArray(raw.prayers.reminders) ? raw.prayers.reminders.slice(0, 30) : [],
+              tasbihBySlot:
+                raw.prayers.tasbihBySlot && typeof raw.prayers.tasbihBySlot === 'object'
+                  ? raw.prayers.tasbihBySlot
+                  : {},
+            }
+          : base.prayers,
     };
 
     const now = Date.now();
@@ -2352,6 +2392,41 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     });
 
     res.json({ workspace: sanitizedWorkspace, version: nextSpace.version });
+  });
+
+  app.post('/api/couple/prayers/remind', async (req, res) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+    const body = (req.body || {}) as { headline?: string; detail?: string };
+    const headline = String(body.headline || `${account.displayName} sent a prayer reminder`).trim().slice(0, 140);
+    const detail = String(body.detail || 'Time for prayer — may it bring you peace.').trim().slice(0, 220);
+
+    const notification = createCoupleNotification({
+      category: 'prayer',
+      actor: account.partnerSlot,
+      headline,
+      detail,
+    });
+    const nextNotifications = mergeNotificationLists(currentSpace.notifications, [notification]);
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      notifications: nextNotifications,
+      updatedAt: Date.now(),
+    };
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
+
+    broadcastCoupleEvent(spaceKey, {
+      type: 'COUPLE_NOTIFICATION',
+      notification,
+      notifications: nextNotifications,
+      version: nextSpace.version,
+    });
+
+    res.json({ notification, notifications: nextNotifications });
   });
 
   app.post('/api/couple/notes', async (req, res) => {
@@ -2758,6 +2833,278 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     });
 
     res.json({ notifications: nextSpace.notifications, version: nextSpace.version });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Telegram Client API (MTProto) — Strictly Isolated Per Authenticated User
+  // ---------------------------------------------------------------------------
+  app.get('/api/telegram/status', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const status = await telegramService.getStatus(account.uid);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to fetch Telegram status.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/send-code', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
+    try {
+      const status = await telegramService.sendCode(account.uid, phoneNumber);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not send Telegram verification code.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/verify-code', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const phoneCode = typeof req.body?.phoneCode === 'string' ? req.body.phoneCode : '';
+    try {
+      const status = await telegramService.verifyCode(account.uid, phoneCode);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Verification code failed.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/verify-password', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    try {
+      const status = await telegramService.verifyPassword(account.uid, password);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Two-step verification failed.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/cancel', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const status = await telegramService.cancelPendingAuth(account.uid);
+    res.json(status);
+  });
+
+  app.post('/api/telegram/auth/logout', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const status = await telegramService.logout(account.uid);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not log out of Telegram.' });
+    }
+  });
+
+  app.get('/api/telegram/dialogs', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const limit = Number.parseInt(String(req.query.limit || '60'), 10);
+    try {
+      const dialogs = await telegramService.listDialogs(account.uid, limit);
+      res.json({ dialogs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load Telegram chats.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/search', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    try {
+      const results = await telegramService.searchGlobal(account.uid, q);
+      res.json({ results });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Telegram search failed.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/dialogs/:peerId/messages', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    const limit = Number.parseInt(String(req.query.limit || '40'), 10);
+    const offsetId = req.query.offsetId ? Number.parseInt(String(req.query.offsetId), 10) : undefined;
+    try {
+      const messages = await telegramService.getMessages(account.uid, peerId, limit, offsetId);
+      res.json({ messages });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load messages.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/dialogs/:peerId/messages', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
+    try {
+      const message = await telegramService.sendMessage(account.uid, peerId, text, replyToMsgId);
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send message.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post(
+    '/api/telegram/dialogs/:peerId/media',
+    express.json({ limit: '16mb' }),
+    async (req: Request, res: Response) => {
+      const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+      if (!account) return;
+      const peerId = String(req.params.peerId || '').trim();
+      if (!isValidTelegramPeerId(peerId)) {
+        res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+        return;
+      }
+      const validated = validateTelegramUploadPayload({
+        fileName: typeof req.body?.fileName === 'string' ? req.body.fileName : 'attachment',
+        mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'application/octet-stream',
+        base64Data: typeof req.body?.base64Data === 'string' ? req.body.base64Data : '',
+      });
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
+      const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
+      try {
+        const message = await telegramService.sendMedia(account.uid, peerId, {
+          buffer: validated.buffer,
+          fileName: validated.fileName,
+          mimeType: validated.mimeType,
+          caption,
+          replyToMsgId,
+        });
+        res.json({ message });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to upload media to Telegram.';
+        res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+      }
+    }
+  );
+
+  app.patch('/api/telegram/dialogs/:peerId/messages/:messageId', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid chat or message ID.' });
+      return;
+    }
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    try {
+      const message = await telegramService.editMessage(account.uid, peerId, messageId, text);
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to edit message.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/telegram/dialogs/:peerId/messages/:messageId', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid chat or message ID.' });
+      return;
+    }
+    const revoke = req.query.revoke !== '0';
+    try {
+      await telegramService.deleteMessages(account.uid, peerId, [messageId], revoke);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete message.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/dialogs/:peerId/read', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      await telegramService.markRead(account.uid, peerId);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to mark chat as read.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/dialogs/:peerId/messages/:messageId/react', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid chat or message ID.' });
+      return;
+    }
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji : '';
+    try {
+      await telegramService.sendReaction(account.uid, peerId, messageId, emoji);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send reaction.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/media/:peerId/:messageId', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid media identifier.' });
+      return;
+    }
+    try {
+      const downloaded = await telegramService.downloadMedia(account.uid, peerId, messageId);
+      if (!downloaded) {
+        res.status(404).json({ error: 'Media not found.' });
+        return;
+      }
+      const safeContentType = getSafeInlineMediaContentType(downloaded.mimeType);
+      res.setHeader('Content-Type', safeContentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      const dispositionType = safeContentType === 'application/octet-stream' ? 'attachment' : 'inline';
+      res.setHeader('Content-Disposition', `${dispositionType}; filename="${downloaded.fileName}"`);
+      res.send(downloaded.buffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to download Telegram media.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
   });
 
   return app;

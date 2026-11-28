@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import { useWallpaper } from '../context/WallpaperContext';
-import { formatScratchpadTimestamp, getGreeting } from '../utils/spaceLogic';
+import { formatScratchpadTimestamp } from '../utils/spaceLogic';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 export function TopBar({ subtitle }: { subtitle?: string }) {
   const {
@@ -36,8 +38,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
     requestBrowserNotifications,
     state,
     setView,
+    prayersEnabled,
   } = useSpace();
   const { user, pairStatus, reopenPairingScreen, logout } = useAuth();
+  const { t, meta } = useLanguage();
   const { setTrayOpen } = useOverlayNotes();
   const { activeWallpaper, setPickerOpen } = useWallpaper();
 
@@ -46,12 +50,16 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const now = new Date();
-  const formattedDate = now.toLocaleDateString('en-US', {
+  const formattedDate = now.toLocaleDateString(meta.localeTag, {
     weekday: 'long',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
   });
+
+  const hour = now.getHours();
+  const greeting =
+    hour < 12 ? t('greeting.morning') : hour < 18 ? t('greeting.afternoon') : t('greeting.evening');
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -65,8 +73,8 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
   }, []);
 
   const defaultHeading = pairStatus?.paired
-    ? `${getGreeting(now)}, ${activeDisplayName} & ${pairedPartnerName}`
-    : `${getGreeting(now)}, ${activeDisplayName}`;
+    ? `${greeting}, ${activeDisplayName} & ${pairedPartnerName}`
+    : `${greeting}, ${activeDisplayName}`;
 
   return (
     <header className="relative z-50 flex flex-wrap items-start justify-between gap-4 text-white [text-shadow:0_1px_14px_rgba(0,0,0,0.32)]">
@@ -81,13 +89,15 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         <button
           type="button"
           onClick={() => openPlanner()}
-          aria-label="Think together planner"
-          title="Deep Thinking Planner"
+          aria-label={t('topbar.thinkTogether')}
+          title={t('topbar.thinkTogether')}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm font-semibold bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <Sparkles className="w-4 h-4" />
-          <span className="hidden sm:inline">Think together</span>
+          <span className="hidden sm:inline">{t('topbar.thinkTogether')}</span>
         </button>
+
+        <LanguageSwitcher variant="compact" testId="topbar-language-btn" />
 
         <button
           type="button"
@@ -97,8 +107,8 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             setNotifOpen(false);
             setPickerOpen(true);
           }}
-          aria-label="Change background wallpaper"
-          title={`Wallpaper: ${activeWallpaper.name}`}
+          aria-label={t('topbar.wallpaper')}
+          title={`${t('topbar.wallpaper')}: ${activeWallpaper.name}`}
           className="w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <ImageIcon className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -124,22 +134,22 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
           }}
           aria-label={
             unreadNotificationCount > 0
-              ? `Shared notifications (${unreadNotificationCount} unread)`
-              : 'Shared activity updates'
+              ? `${t('topbar.notifications')} (${unreadNotificationCount})`
+              : t('topbar.notifications')
           }
-          title="Partner notifications & recent activity"
+          title={t('topbar.notifications')}
           className="relative w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
           {unreadNotificationCount > 0 ? (
             <span
               data-testid="topbar-unread-badge"
-              className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold leading-[18px] text-center bg-[#e11d48] text-white border border-white absolute -top-1 -right-1 tabular-nums"
+              className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold leading-[18px] text-center bg-[#e11d48] text-white border border-white absolute -top-1 -end-1 tabular-nums"
             >
               {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
             </span>
           ) : state.activities.length > 0 ? (
-            <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white bg-[#ffe5e8] absolute top-1.5 right-1.5" />
+            <span className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white bg-[#ffe5e8] absolute top-1.5 end-1.5" />
           ) : null}
         </button>
 
@@ -151,7 +161,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             setMenuOpen((o) => !o);
             setNotifOpen(false);
           }}
-          className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-1.5 rounded-full font-semibold text-sm sm:text-[15px] bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
+          className="inline-flex items-center gap-1.5 ps-3.5 pe-2.5 py-1.5 rounded-full font-semibold text-sm sm:text-[15px] bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
         >
           <span className="max-w-[120px] truncate">{activeDisplayName}</span>
           <Lock className="w-3 h-3 opacity-85 shrink-0" aria-hidden="true" />
@@ -162,14 +172,14 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         {notifOpen && (
           <div
             data-testid="topbar-notifications-popover"
-            className="glass-popover absolute right-0 top-12 w-96 max-w-[calc(100vw-2rem)] rounded-[22px] p-3 z-[60] text-left whitespace-normal [text-shadow:none]"
+            className="glass-popover absolute end-0 top-12 w-96 max-w-[calc(100vw-2rem)] rounded-[22px] p-3 z-[60] text-start whitespace-normal [text-shadow:none]"
             style={{ color: 'var(--ink)' }}
           >
             <div className="flex items-center justify-between gap-2 px-2 pb-2 border-b" style={{ borderColor: 'var(--line)' }}>
               <div>
-                <span className="font-extrabold text-sm">Partner notifications</span>
+                <span className="font-extrabold text-sm">{t('topbar.notifications')}</span>
                 <p className="text-[11px] font-semibold" style={{ color: 'var(--mut)' }}>
-                  Health & Care + Floating Notes live feed
+                  {t('topbar.notifFeedSub')}
                 </p>
               </div>
               {unreadNotificationCount > 0 && (
@@ -180,7 +190,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                   style={{ background: 'var(--soft)', color: 'var(--acc)' }}
                 >
                   <CheckCheck className="w-3 h-3" />
-                  <span>Mark read</span>
+                  <span>{t('topbar.markRead')}</span>
                 </button>
               )}
             </div>
@@ -191,7 +201,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
               >
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--mut)' }}>
-                  Get instant alerts when your partner updates Health & Care
+                  {t('topbar.enableAlerts')}
                 </span>
                 <button
                   type="button"
@@ -200,7 +210,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                   style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
                   <BellRing className="w-3 h-3" />
-                  <span>Enable</span>
+                  <span>{t('common.enable')}</span>
                 </button>
               </div>
             )}
@@ -217,18 +227,28 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                         onClick={() => {
                           markNotificationsRead([notif.id]);
                           setNotifOpen(false);
-                          if (notif.category === 'health') {
+                          if (notif.category === 'prayer') {
+                            if (prayersEnabled) {
+                              setView('prayers');
+                            } else {
+                              setSettingsOpen(true);
+                            }
+                          } else if (notif.category === 'health') {
                             openHealthHub(notif.hub ?? 'period');
                           } else {
                             setTrayOpen(true);
                           }
                         }}
-                        className="w-full text-left px-2.5 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors flex items-start gap-2.5"
+                        className="w-full text-start px-2.5 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors flex items-start gap-2.5"
                       >
                         <span
                           className="w-2 h-2 rounded-full mt-1.5 shrink-0"
                           style={{
-                            background: isUnread ? 'var(--acc)' : 'transparent',
+                            background: isUnread
+                              ? notif.category === 'prayer'
+                                ? '#0d7c66'
+                                : 'var(--acc)'
+                              : 'transparent',
                             border: isUnread ? 'none' : '1px solid var(--line)',
                           }}
                         />
@@ -238,11 +258,13 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                             {notif.detail}
                           </p>
                           <p className="text-[10px] font-semibold mt-1" style={{ color: 'var(--mut)' }}>
-                            {notif.category === 'health'
-                              ? notif.hub === 'cancer'
-                                ? 'Cancer Care'
-                                : 'Period & Cycle'
-                              : 'Floating Note'}{' '}
+                            {notif.category === 'prayer'
+                              ? t('notif.prayerReminder')
+                              : notif.category === 'health'
+                                ? notif.hub === 'cancer'
+                                  ? 'Cancer Care'
+                                  : 'Period & Cycle'
+                                : t('notif.floatingNote')}{' '}
                             · {formatScratchpadTimestamp(notif.createdAt)}
                           </p>
                         </div>
@@ -258,10 +280,14 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                     key={act.id}
                     type="button"
                     onClick={() => {
-                      setView(act.targetView);
+                      if (act.targetView === 'prayers' && !prayersEnabled) {
+                        setSettingsOpen(true);
+                      } else {
+                        setView(act.targetView);
+                      }
                       setNotifOpen(false);
                     }}
-                    className="w-full text-left px-2 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                    className="w-full text-start px-2 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                   >
                     <p className="text-sm font-bold leading-snug">{act.headline}</p>
                     <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
@@ -273,11 +299,11 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
           </div>
         )}
 
-        {/* Locked Account & Appearance Menu (NO partner account switching) */}
+        {/* Locked Account & Appearance Menu */}
         {menuOpen && (
           <div
             data-testid="topbar-account-menu"
-            className="glass-popover absolute right-0 top-12 min-w-[255px] rounded-[22px] p-2 z-[60] text-left [text-shadow:none]"
+            className="glass-popover absolute end-0 top-12 min-w-[255px] rounded-[22px] p-2 z-[60] text-start [text-shadow:none]"
             style={{ color: 'var(--ink)' }}
           >
             <div
@@ -293,8 +319,8 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
               </p>
               <p className="text-[11px] font-bold pt-1 border-t" style={{ borderColor: 'var(--line)', color: 'var(--acc)' }}>
                 {pairStatus?.paired && pairStatus.partner
-                  ? `Paired 1-to-1 with ${pairStatus.partner.displayName}`
-                  : 'Not paired with a partner yet'}
+                  ? t('topbar.pairedWith', { name: pairStatus.partner.displayName })
+                  : t('topbar.notPairedYet')}
               </p>
             </div>
 
@@ -305,16 +331,16 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                   reopenPairingScreen();
                   setMenuOpen(false);
                 }}
-                className="flex items-center gap-2 w-full px-3.5 py-2.5 mb-1 rounded-xl text-left text-sm font-bold transition-colors"
+                className="flex items-center gap-2 w-full px-3.5 py-2.5 mb-1 rounded-xl text-start text-sm font-bold transition-colors"
                 style={{ background: 'var(--soft)', color: 'var(--acc)' }}
               >
                 <HeartHandshake className="w-4 h-4 shrink-0" />
-                <span>Pair with partner (1-to-1)</span>
+                <span>{t('topbar.pairOneToOne')}</span>
               </button>
             )}
 
             <p className="px-3 pt-1.5 pb-1 text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-              Appearance theme
+              {t('topbar.appearance')}
             </p>
             <button
               type="button"
@@ -322,10 +348,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('light');
                 setMenuOpen(false);
               }}
-              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              <span>☀️ Light theme</span>
-              {theme === 'light' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
+              <span>☀️ {t('theme.light')}</span>
+              {theme === 'light' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>{t('common.active')}</span>}
             </button>
             <button
               type="button"
@@ -333,10 +359,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setThemeMode('dark');
                 setMenuOpen(false);
               }}
-              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
             >
-              <span>🌙 Dark theme</span>
-              {theme === 'dark' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
+              <span>🌙 {t('theme.dark')}</span>
+              {theme === 'dark' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>{t('common.active')}</span>}
             </button>
             <button
               type="button"
@@ -345,11 +371,11 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 setPickerOpen(true);
                 setMenuOpen(false);
               }}
-              className="flex items-center justify-between gap-2 w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center justify-between gap-2 w-full px-3.5 py-2 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
             >
               <span className="inline-flex items-center gap-2 truncate">
                 <ImageIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
-                <span className="truncate">Background wallpaper</span>
+                <span className="truncate">{t('topbar.wallpaper')}</span>
               </span>
               <span className="text-[11px] font-bold truncate max-w-[85px]" style={{ color: 'var(--mut)' }}>
                 {activeWallpaper.name}
@@ -360,14 +386,15 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
 
             <button
               type="button"
+              data-testid="menu-settings-btn"
               onClick={() => {
                 setSettingsOpen(true);
                 setMenuOpen(false);
               }}
-              className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
             >
               <Settings className="w-4 h-4" />
-              <span>Pairing, settings &amp; backup</span>
+              <span>{t('topbar.settings')}</span>
             </button>
 
             <button
@@ -377,10 +404,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
                 void logout();
                 setMenuOpen(false);
               }}
-              className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+              className="flex items-center gap-2 w-full px-3.5 py-2.5 rounded-xl text-start text-sm font-semibold hover:bg-[var(--soft)]"
             >
               <LogOut className="w-4 h-4" />
-              <span>Sign out</span>
+              <span>{t('common.signOut')}</span>
             </button>
           </div>
         )}

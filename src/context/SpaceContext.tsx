@@ -37,12 +37,31 @@ import {
   dispatchRemoteNotesSync,
   fetchCoupleSpaceState,
   markCoupleNotificationsReadRemote,
+  sendPrayerReminderRemote,
   syncCoupleHealthRemote,
   syncCoupleWorkspaceRemote,
   type CoupleRemoteSyncEvent,
 } from '../services/coupleSyncClient';
+import {
+  markCoupleNotificationsReadFirestore,
+  saveCoupleHealthFirestore,
+  saveCoupleWorkspaceFirestore,
+  sendPrayerReminderFirestore,
+  subscribeCoupleSpaceFirestore,
+} from '../services/coupleFirestore';
+import {
+  buildSoloSpaceId,
+  sanitizeHealthForViewer,
+} from '../utils/coupleFirestoreLogic';
+import {
+  appendPrayerReminder,
+  createEmptyPrayersState,
+  togglePrayerCompletion,
+  type FivePrayerId,
+  type SharedPrayersState,
+} from '../utils/prayerLogic';
 
-export type AppView = 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health';
+export type AppView = 'home' | 'chat' | 'telegram' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health' | 'prayers';
 export type RoomSubTab = 'study' | 'music';
 export type ThemeMode = 'light' | 'dark';
 
@@ -111,6 +130,12 @@ interface SpaceContextValue {
     updater: (prev: SharedHealthState) => SharedHealthState,
     activity?: { hub?: HealthHubTarget; headline: string; detail: string }
   ) => void;
+  // Strictly Opt-In Muslim Prayers
+  prayersEnabled: boolean;
+  partnerPrayersShared: boolean;
+  togglePrayerCheckIn: (isoDate: string, prayerId: FivePrayerId) => void;
+  sendPrayerReminder: (prayerId: FivePrayerId, prayerLabel: string, customMessage?: string) => void;
+  updateTasbih: (phraseId: string, count: number, target: number) => void;
   // Cross-account live notifications
   notifications: CoupleNotification[];
   unreadNotificationCount: number;
@@ -215,6 +240,17 @@ function mergeWorkspacePayload(raw: Partial<WorkspaceSyncPayload> | undefined): 
             updatedAt: typeof raw.scratchpad.updatedAt === 'number' ? raw.scratchpad.updatedAt : 0,
           }
         : empty.scratchpad,
+    prayers:
+      raw.prayers && typeof raw.prayers === 'object'
+        ? {
+            bySlot: raw.prayers.bySlot && typeof raw.prayers.bySlot === 'object' ? raw.prayers.bySlot : {},
+            reminders: Array.isArray(raw.prayers.reminders) ? raw.prayers.reminders.slice(0, 30) : [],
+            tasbihBySlot:
+              raw.prayers.tasbihBySlot && typeof raw.prayers.tasbihBySlot === 'object'
+                ? raw.prayers.tasbihBySlot
+                : {},
+          }
+        : createEmptyPrayersState(),
   };
 }
 
@@ -235,6 +271,7 @@ function extractWorkspacePayload(full: SharedSpaceState): WorkspaceSyncPayload {
     activities: full.activities,
     chat: chatSanitized,
     scratchpad: full.scratchpad,
+    prayers: full.prayers ?? createEmptyPrayersState(),
   };
 }
 
@@ -252,7 +289,15 @@ function loadInitialTheme(): ThemeMode {
 }
 
 export function SpaceProvider({ children }: { children: React.ReactNode }) {
-  const { user, accountProfile, pairStatus, canAccessCancerCare, applyLivePairUpdate, getIdToken } = useAuth();
+  const {
+    user,
+    accountProfile,
+    pairStatus,
+    useFirestoreSync,
+    canAccessCancerCare,
+    applyLivePairUpdate,
+    getIdToken,
+  } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [view, setView] = useState<AppView>('home');
   const [roomSubTab, setRoomSubTab] = useState<RoomSubTab>('study');
@@ -310,11 +355,23 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     [activePartner, activeDisplayName, pairedPartnerName]
   );
 
+  const prayersEnabled = Boolean(accountProfile?.preferences?.prayersEnabled);
+  const partnerPrayersShared = Boolean(
+    pairStatus?.partner?.preferences?.prayersEnabled &&
+      pairStatus?.partner?.preferences?.sharePrayersWithPartner
+  );
+
   useEffect(() => {
     if (!canAccessCancerCare && healthHub === 'cancer') {
       setHealthHub('general');
     }
   }, [canAccessCancerCare, healthHub]);
+
+  useEffect(() => {
+    if (!prayersEnabled && view === 'prayers') {
+      setView('home');
+    }
+  }, [prayersEnabled, view]);
 
   const activePartnerRef = useRef<PartnerName>(activePartner);
   activePartnerRef.current = activePartner;
@@ -322,6 +379,32 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   healthHubRef.current = healthHub;
   const stateRef = useRef<SharedSpaceState>(state);
   stateRef.current = state;
+  const pairStatusRef = useRef(pairStatus);
+  pairStatusRef.current = pairStatus;
+  const canAccessCancerCareRef = useRef(canAccessCancerCare);
+  canAccessCancerCareRef.current = canAccessCancerCare;
+  const useFirestoreSyncRef = useRef(useFirestoreSync);
+  useFirestoreSyncRef.current = useFirestoreSync;
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  const activeSpaceId =
+    user && !user.isGuest
+      ? pairStatus?.paired && pairStatus.pairId
+        ? pairStatus.pairId
+        : buildSoloSpaceId(user.uid)
+      : null;
+  const activeMemberUidsKey =
+    user && !user.isGuest
+      ? pairStatus?.paired && pairStatus.partner?.uid
+        ? [user.uid, pairStatus.partner.uid].sort().join(',')
+        : user.uid
+      : '';
+  const activeSpaceIdRef = useRef<string | null>(activeSpaceId);
+  activeSpaceIdRef.current = activeSpaceId;
+  const activeMemberUidsRef = useRef<string[]>(activeMemberUidsKey ? activeMemberUidsKey.split(',') : []);
+  activeMemberUidsRef.current = activeMemberUidsKey ? activeMemberUidsKey.split(',') : [];
+  const latestRawFirestoreHealthRef = useRef<SharedHealthState | null>(null);
 
   const unreadNotificationCount = countUnreadNotifications(notifications, activePartner);
 
@@ -382,7 +465,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  // Schedule debounced server sync for workspace data (strictly isolated per account / 1-to-1 pair)
+  // Schedule debounced remote sync for workspace data (Firestore for Google users, REST for fallback)
   const scheduleWorkspaceRemoteSync = useCallback(
     (next: SharedSpaceState) => {
       if (!user || user.isGuest) return;
@@ -393,6 +476,19 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       workspaceSyncTimerRef.current = window.setTimeout(() => {
         workspaceSyncTimerRef.current = null;
         void (async () => {
+          if (useFirestoreSyncRef.current && activeSpaceIdRef.current && userRef.current) {
+            try {
+              await saveCoupleWorkspaceFirestore({
+                spaceId: activeSpaceIdRef.current,
+                memberUids: activeMemberUidsRef.current,
+                callerUid: userRef.current.uid,
+                workspace: payload,
+              });
+            } catch (err) {
+              console.error('Firestore workspace sync failed:', err);
+            }
+            return;
+          }
           const token = await getIdToken().catch(() => null);
           if (!token) return;
           await syncCoupleWorkspaceRemote(payload, { token });
@@ -415,8 +511,9 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     [scheduleWorkspaceRemoteSync]
   );
 
-  // Cross-account / cross-device real-time sync via /api/couple/state + /ws/couple
-  // Strictly isolated per account / 1-to-1 pair; resets immediately on logout or account switch.
+  // Cross-account / cross-device real-time sync:
+  // - Google Sign-In users: permanent Cloud Firestore real-time onSnapshot (never resets on server restarts)
+  // - Email/Password fallback users: /api/couple/state + /ws/couple with cold-boot pair regression guard
   useEffect(() => {
     if (workspaceSyncTimerRef.current) {
       window.clearTimeout(workspaceSyncTimerRef.current);
@@ -430,6 +527,65 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       setHealthHub('general');
       dispatchRemoteNotesSync([]);
       return;
+    }
+
+    if (useFirestoreSync) {
+      // Wait for Firestore user+pair profile to finish hydrating so paired users go straight to pairId
+      if (!accountProfile || accountProfile.uid !== user.uid || !activeSpaceId) {
+        return;
+      }
+
+      setState(createEmptySpaceState());
+      setNotifications([]);
+      setLiveAlertBanner(null);
+
+      let initialLoaded = false;
+      const seenNotifIds = new Set<string>();
+      const memberUids = activeMemberUidsKey ? activeMemberUidsKey.split(',') : [user.uid];
+
+      const unsub = subscribeCoupleSpaceFirestore({
+        spaceId: activeSpaceId,
+        memberUids,
+        callerUid: user.uid,
+        onSnapshotData: ({ workspace, health, notifications: incomingNotifs }) => {
+          const mergedWs = mergeWorkspacePayload(workspace);
+          const mergedHealth = mergeHealthState(health, createEmptyHealthState());
+          latestRawFirestoreHealthRef.current = mergedHealth;
+          const sanitizedHealth = sanitizeHealthForViewer({
+            health: mergedHealth,
+            viewerSlot: activePartnerRef.current,
+            partnerPreferences: pairStatusRef.current?.partner?.preferences,
+            canAccessCancerCare: canAccessCancerCareRef.current,
+          });
+          setState({
+            ...mergedWs,
+            health: sanitizedHealth,
+          });
+
+          if (!initialLoaded) {
+            initialLoaded = true;
+            for (const n of incomingNotifs) seenNotifIds.add(n.id);
+          } else {
+            for (const n of incomingNotifs) {
+              if (!seenNotifIds.has(n.id)) {
+                seenNotifIds.add(n.id);
+                if (n.actor !== activePartnerRef.current) {
+                  triggerPartnerAlertBanner(n);
+                }
+              }
+            }
+          }
+          setNotifications(incomingNotifs);
+        },
+        onError: (err) => {
+          console.error('Firestore couple space sync error:', err);
+        },
+      });
+
+      return () => {
+        latestRawFirestoreHealthRef.current = null;
+        unsub();
+      };
     }
 
     // Immediately clear previous account's in-memory state before hydrating new account
@@ -460,7 +616,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       const res = await fetchCoupleSpaceState({ token });
       if (cancelled || !res?.snapshot) return;
       if (res.user && res.pairStatus) {
-        applyLivePairUpdate(res.user, res.pairStatus);
+        applyLivePairUpdate(res.user, res.pairStatus, 'init');
       }
       setState({
         ...mergeWorkspacePayload(res.snapshot.workspace),
@@ -476,7 +632,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
 
     const connectWebSocket = async () => {
       if (cancelled || typeof WebSocket === 'undefined') return;
-      const token = await getIdToken().catch(() => null);
+      const token = await getIdToken(reconnectAttempt >= 2).catch(() => null);
       if (cancelled || !token) return;
       try {
         const url = buildCoupleWebSocketUrl(token);
@@ -497,10 +653,10 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
           try {
             const msg = JSON.parse(String(event.data)) as CoupleRemoteSyncEvent;
             if (msg.type === 'PAIR_UPDATED' && msg.user && msg.pairStatus) {
-              applyLivePairUpdate(msg.user, msg.pairStatus);
+              applyLivePairUpdate(msg.user, msg.pairStatus, 'pair_updated');
             } else if (msg.type === 'COUPLE_INIT' && msg.snapshot) {
               if (msg.user && msg.pairStatus) {
-                applyLivePairUpdate(msg.user, msg.pairStatus);
+                applyLivePairUpdate(msg.user, msg.pairStatus, 'init');
               }
               setState({
                 ...mergeWorkspacePayload(msg.snapshot.workspace),
@@ -582,7 +738,31 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         ws.close();
       }
     };
-  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, applyLivePairUpdate, triggerPartnerAlertBanner]);
+  }, [
+    user?.uid,
+    user?.isGuest,
+    accountProfile?.uid,
+    useFirestoreSync,
+    activeSpaceId,
+    activeMemberUidsKey,
+    pairStatus?.pairId,
+    getIdToken,
+    applyLivePairUpdate,
+    triggerPartnerAlertBanner,
+  ]);
+
+  // Re-sanitize cached Firestore health state immediately when partner sharing prefs or Cancer Care access changes
+  const partnerPrefsKey = JSON.stringify(pairStatus?.partner?.preferences ?? null);
+  useEffect(() => {
+    if (!useFirestoreSync || !latestRawFirestoreHealthRef.current) return;
+    const sanitizedHealth = sanitizeHealthForViewer({
+      health: latestRawFirestoreHealthRef.current,
+      viewerSlot: activePartner,
+      partnerPreferences: pairStatus?.partner?.preferences,
+      canAccessCancerCare,
+    });
+    setState((prev) => ({ ...prev, health: sanitizedHealth }));
+  }, [useFirestoreSync, activePartner, partnerPrefsKey, canAccessCancerCare]);
 
   // Global Cmd/Ctrl+K shortcut for search
   useEffect(() => {
@@ -673,6 +853,19 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     (ids?: string[]) => {
       setNotifications((prev) => markNotificationsReadForPartner(prev, activePartner, ids));
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current && userRef.current) {
+          try {
+            await markCoupleNotificationsReadFirestore({
+              spaceId: activeSpaceIdRef.current,
+              callerUid: userRef.current.uid,
+              partnerSlot: activePartner,
+              ids,
+            });
+          } catch (err) {
+            console.error('Firestore markNotificationsRead failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         const res = await markCoupleNotificationsReadRemote(ids, { token });
@@ -1023,6 +1216,23 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       );
 
       void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current && userRef.current) {
+          try {
+            await saveCoupleHealthFirestore({
+              spaceId: activeSpaceIdRef.current,
+              memberUids: activeMemberUidsRef.current,
+              callerUid: userRef.current.uid,
+              editorSlot: activePartner,
+              partnerPreferences: pairStatusRef.current?.partner?.preferences,
+              canAccessCancerCare: canAccessCancerCareRef.current,
+              incomingHealth: nextHealth,
+              change: { hub, headline, detail },
+            });
+          } catch (err) {
+            console.error('Firestore health sync failed:', err);
+          }
+          return;
+        }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
         const res = await syncCoupleHealthRemote(
@@ -1042,6 +1252,87 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       })();
     },
     [activePartner, activeDisplayName, commitState, getIdToken]
+  );
+
+  const togglePrayerCheckIn = useCallback(
+    (isoDate: string, prayerId: FivePrayerId) => {
+      commitState((prev) => {
+        const { next } = togglePrayerCompletion(prev.prayers, activePartner, isoDate, prayerId);
+        return {
+          ...prev,
+          prayers: next,
+        };
+      });
+    },
+    [activePartner, commitState]
+  );
+
+  const sendPrayerReminder = useCallback(
+    (prayerId: FivePrayerId, prayerLabel: string, customMessage?: string) => {
+      const msgText =
+        customMessage?.trim() ||
+        `Gentle reminder for ${prayerLabel} prayer — may it bring you peace.`;
+      const { next: nextPrayers } = appendPrayerReminder(stateRef.current.prayers, {
+        prayerId,
+        fromSlot: activePartner,
+        fromName: activeDisplayName,
+        message: msgText,
+      });
+      const headline = `${activeDisplayName} reminded you for ${prayerLabel} prayer`;
+      const detail = msgText;
+
+      const nextState: SharedSpaceState = {
+        ...stateRef.current,
+        prayers: nextPrayers,
+        activities: pushActivity(stateRef.current, activePartner, headline, detail, 'prayers'),
+      };
+      commitState(() => nextState, { skipWorkspaceSync: useFirestoreSyncRef.current });
+
+      void (async () => {
+        if (useFirestoreSyncRef.current && activeSpaceIdRef.current && userRef.current) {
+          try {
+            await sendPrayerReminderFirestore({
+              spaceId: activeSpaceIdRef.current,
+              memberUids: activeMemberUidsRef.current,
+              callerUid: userRef.current.uid,
+              actorSlot: activePartner,
+              workspace: extractWorkspacePayload(nextState),
+              headline,
+              detail,
+            });
+          } catch (err) {
+            console.error('Firestore prayer reminder sync failed:', err);
+          }
+          return;
+        }
+        const token = await getIdToken().catch(() => null);
+        if (!token) return;
+        const res = await sendPrayerReminderRemote({ headline, detail }, { token });
+        if (res?.notifications) {
+          setNotifications((prev) => mergeNotificationLists(prev, res.notifications!));
+        }
+      })();
+    },
+    [activePartner, activeDisplayName, commitState, getIdToken]
+  );
+
+  const updateTasbih = useCallback(
+    (phraseId: string, count: number, target: number) => {
+      commitState((prev) => {
+        const base: SharedPrayersState = prev.prayers ?? createEmptyPrayersState();
+        return {
+          ...prev,
+          prayers: {
+            ...base,
+            tasbihBySlot: {
+              ...(base.tasbihBySlot ?? {}),
+              [activePartner]: { phraseId, count, target },
+            },
+          },
+        };
+      });
+    },
+    [activePartner, commitState]
   );
 
   const setAnniversaryDate = useCallback(
@@ -1142,6 +1433,11 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         updateScratchpad,
         clearScratchpad,
         updateHealth,
+        prayersEnabled,
+        partnerPrayersShared,
+        togglePrayerCheckIn,
+        sendPrayerReminder,
+        updateTasbih,
         notifications,
         unreadNotificationCount,
         liveAlertBanner,

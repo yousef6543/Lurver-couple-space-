@@ -1,4 +1,4 @@
-import { convertCurrencyAmount, formatSingleCurrency, normalizeCurrencyCode } from './currencyLogic';
+import { convertCurrencyAmount, formatSingleCurrency, normalizeCurrencyCode } from './currencyLogic.ts';
 
 export type PartnerName = 'Syasya' | 'Yousef';
 export type Assignee = PartnerName | 'Both';
@@ -79,7 +79,7 @@ export interface ActivityUpdate {
   headline: string;
   detail: string;
   timestamp: number;
-  targetView: 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health';
+  targetView: 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health' | 'prayers';
 }
 
 export interface ScratchpadState {

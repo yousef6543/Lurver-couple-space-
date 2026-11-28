@@ -1,4 +1,4 @@
-import type { PartnerName } from './spaceLogic';
+import type { PartnerName } from './spaceLogic.ts';
 
 export const SYASYA_EMAILS = ['syasya2878@gmail.com'] as const;
 export const YOUSEF_EMAILS = ['yousefesam922@gmail.com'] as const;

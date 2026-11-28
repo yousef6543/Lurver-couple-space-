@@ -1,17 +1,20 @@
 import React from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { SpaceProvider, useSpace } from './context/SpaceContext';
 import { MusicRoomProvider } from './context/MusicRoomContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
 import { ChatView } from './components/ChatView';
+import { TelegramView } from './components/TelegramView';
 import { TasksView } from './components/TasksView';
 import { CalendarView } from './components/CalendarView';
 import { RoomsHubView } from './components/RoomsHubView';
 import { MoneyView } from './components/MoneyView';
 import { MemoriesView } from './components/MemoriesView';
 import { HealthCareView } from './components/HealthCareView';
+import { PrayersView } from './components/PrayersView';
 import { DeepPlannerModal } from './components/DeepPlannerModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -26,14 +29,15 @@ import { BackgroundWallpaper } from './components/BackgroundWallpaper';
 import { WallpaperPickerModal } from './components/WallpaperPickerModal';
 
 function AppShell() {
-  const { view, toastMessage } = useSpace();
+  const { view, prayersEnabled, toastMessage } = useSpace();
+  const isFullViewportView = view === 'chat' || view === 'telegram';
 
   return (
     <>
       <BackgroundWallpaper />
       <div
         className={
-          view === 'chat'
+          isFullViewportView
             ? 'flex flex-col lg:grid lg:grid-cols-[250px_1fr] h-dvh overflow-hidden'
             : 'flex flex-col lg:grid lg:grid-cols-[250px_1fr] min-h-dvh'
         }
@@ -42,19 +46,21 @@ function AppShell() {
 
         <main
           className={
-            view === 'chat'
+            isFullViewportView
               ? 'flex-1 min-h-0 flex flex-col px-2.5 pt-2.5 sm:px-4 sm:pt-4 lg:px-[18px] lg:pt-[18px] pb-[148px] min-w-0'
               : 'flex-1 px-3.5 pt-4 pb-[152px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[156px] min-w-0'
           }
         >
           {view === 'home' && <HomeView />}
           {view === 'chat' && <ChatView />}
+          {view === 'telegram' && <TelegramView />}
           {view === 'tasks' && <TasksView />}
           {view === 'calendar' && <CalendarView />}
           {view === 'rooms' && <RoomsHubView />}
           {view === 'money' && <MoneyView />}
           {view === 'memories' && <MemoriesView />}
           {view === 'health' && <HealthCareView />}
+          {view === 'prayers' && prayersEnabled && <PrayersView />}
         </main>
       </div>
 
@@ -81,6 +87,7 @@ function AppShell() {
 
 function AuthenticatedAppGate() {
   const { user, loading, pairStatus, pairingDismissedForSession } = useAuth();
+  const { t } = useLanguage();
 
   if (loading) {
     return (
@@ -88,7 +95,7 @@ function AuthenticatedAppGate() {
         <BackgroundWallpaper />
         <div className="surface-card relative z-10 px-7 py-5 text-center">
           <p className="text-sm font-extrabold" style={{ color: 'var(--ink)' }}>
-            Loading your private space…
+            {t('common.loadingSpace')}
           </p>
         </div>
       </div>
@@ -111,17 +118,19 @@ function AuthenticatedAppGate() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <SpaceProvider>
-          <WallpaperProvider>
-            <MusicRoomProvider>
-              <OverlayNotesProvider>
-                <AuthenticatedAppGate />
-              </OverlayNotesProvider>
-            </MusicRoomProvider>
-          </WallpaperProvider>
-        </SpaceProvider>
-      </AuthProvider>
+      <LanguageProvider>
+        <AuthProvider>
+          <SpaceProvider>
+            <WallpaperProvider>
+              <MusicRoomProvider>
+                <OverlayNotesProvider>
+                  <AuthenticatedAppGate />
+                </OverlayNotesProvider>
+              </MusicRoomProvider>
+            </WallpaperProvider>
+          </SpaceProvider>
+        </AuthProvider>
+      </LanguageProvider>
     </ErrorBoundary>
   );
 }

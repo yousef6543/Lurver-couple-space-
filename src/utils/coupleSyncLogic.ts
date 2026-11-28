@@ -1,9 +1,9 @@
-import type { PartnerName } from './spaceLogic';
-import type { SharedHealthState } from './healthCareLogic';
-import type { OverlayNote } from './overlayNotesLogic';
-import type { WorkspaceSyncPayload } from '../data/seedData';
+import type { PartnerName } from './spaceLogic.ts';
+import type { SharedHealthState } from './healthCareLogic.ts';
+import type { OverlayNote } from './overlayNotesLogic.ts';
+import type { WorkspaceSyncPayload } from '../data/seedData.ts';
 
-export type CoupleNotificationCategory = 'health' | 'note';
+export type CoupleNotificationCategory = 'health' | 'note' | 'prayer';
 export type HealthHubTarget = 'period' | 'general' | 'cancer';
 
 export interface CoupleNotification {

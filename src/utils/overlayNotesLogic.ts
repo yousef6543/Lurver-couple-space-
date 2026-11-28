@@ -1,4 +1,4 @@
-import type { PartnerName } from './spaceLogic';
+import type { PartnerName } from './spaceLogic.ts';
 
 export type OverlayNoteThemeId =
   | 'strawberry'

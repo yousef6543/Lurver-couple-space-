@@ -3,9 +3,11 @@ import {
   Check,
   Copy,
   Download,
+  Globe,
   HeartHandshake,
   Image as ImageIcon,
   Link2Off,
+  MoonStar,
   RotateCcw,
   ShieldCheck,
   Upload,
@@ -14,9 +16,11 @@ import {
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useWallpaper } from '../context/WallpaperContext';
 import { SUPPORTED_CURRENCIES } from '../utils/currencyLogic';
 import type { UserGender } from '../utils/pairingLogic';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 export function SettingsModal() {
   const {
@@ -30,6 +34,7 @@ export function SettingsModal() {
     showToast,
   } = useSpace();
   const { accountProfile, pairStatus, pairWithPartner, unpairPartner, updateAccountProfile } = useAuth();
+  const { t } = useLanguage();
   const { activeWallpaper, setPickerOpen } = useWallpaper();
 
   const [dateInput, setDateInput] = useState(state.anniversaryDate);
@@ -64,6 +69,8 @@ export function SettingsModal() {
     shareGeneralHealthWithPartner: false,
     periodTrackingEnabled: false,
     sharePeriodWithPartner: false,
+    prayersEnabled: false,
+    sharePrayersWithPartner: false,
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -91,13 +98,16 @@ export function SettingsModal() {
       shareGeneralHealthWithPartner: boolean;
       periodTrackingEnabled: boolean;
       sharePeriodWithPartner: boolean;
-    }>
+      prayersEnabled: boolean;
+      sharePrayersWithPartner: boolean;
+    }>,
+    toastLabel = 'Preferences updated'
   ) => {
     setProfileBusy(true);
     try {
       const res = await updateAccountProfile({ preferences: patch });
       if (res.ok) {
-        showToast('Health privacy updated');
+        showToast(toastLabel);
       } else if (res.error) {
         showToast(res.error);
       }
@@ -122,7 +132,7 @@ export function SettingsModal() {
     e.preventDefault();
     setPairError(null);
     if (!partnerCodeInput.trim()) {
-      setPairError('Enter your partner’s pairing code or email.');
+      setPairError(t('pair.errEmpty'));
       return;
     }
     setPairBusy(true);
@@ -185,20 +195,99 @@ export function SettingsModal() {
       onClick={() => setSettingsOpen(false)}
     >
       <div
+        data-testid="settings-modal"
         className="surface-card max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-xl font-extrabold">Profile, pairing &amp; settings</h2>
+          <h2 className="text-xl font-extrabold">{t('settings.title')}</h2>
           <button
             type="button"
+            data-testid="settings-close-btn"
             onClick={() => setSettingsOpen(false)}
-            aria-label="Close settings"
+            aria-label={t('common.close')}
             className="w-8 h-8 rounded-full grid place-items-center"
             style={{ background: 'var(--hero)' }}
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Website Language */}
+        <div
+          className="p-4 rounded-2xl border flex items-center justify-between gap-3"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <div className="min-w-0">
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+              style={{ color: 'var(--mut)' }}
+            >
+              <Globe className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+              <span>{t('settings.languageTitle')}</span>
+            </span>
+            <p className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--mut)' }}>
+              {t('settings.languageHint')}
+            </p>
+          </div>
+          <LanguageSwitcher variant="surface" testId="settings-language-btn" />
+        </div>
+
+        {/* Strictly Opt-In Muslim Prayers Section */}
+        <div
+          className="p-4 rounded-2xl border space-y-2.5"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <span
+            className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+            style={{ color: 'var(--mut)' }}
+          >
+            <MoonStar className="w-3.5 h-3.5 text-[#0d7c66]" />
+            <span>{t('settings.prayersSectionTitle')}</span>
+          </span>
+
+          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--mut)' }}>
+            {t('settings.prayersRespectNote')}
+          </p>
+
+          <div className="space-y-2 text-xs">
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="font-semibold">{t('settings.prayersEnable')}</span>
+              <input
+                type="checkbox"
+                data-testid="settings-prayers-toggle"
+                checked={Boolean(prefs.prayersEnabled)}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { prayersEnabled: true }
+                      : { prayersEnabled: false, sharePrayersWithPartner: false },
+                    e.target.checked ? 'Muslim Prayers enabled' : 'Muslim Prayers hidden'
+                  )
+                }
+                className="accent-[#0d7c66] w-4 h-4 shrink-0"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="font-semibold">{t('settings.prayersShare')}</span>
+              <input
+                type="checkbox"
+                data-testid="settings-prayers-share-toggle"
+                checked={Boolean(prefs.sharePrayersWithPartner)}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { prayersEnabled: true, sharePrayersWithPartner: true }
+                      : { sharePrayersWithPartner: false },
+                    'Prayer sharing updated'
+                  )
+                }
+                className="accent-[#0d7c66] w-4 h-4 shrink-0"
+              />
+            </label>
+          </div>
         </div>
 
         {/* Background Wallpaper */}
@@ -212,7 +301,7 @@ export function SettingsModal() {
               style={{ color: 'var(--mut)' }}
             >
               <ImageIcon className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
-              <span>Background Wallpaper</span>
+              <span>{t('settings.wallpaperTitle')}</span>
             </span>
             <p className="text-sm font-extrabold truncate mt-1">{activeWallpaper.name}</p>
             <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
@@ -229,7 +318,7 @@ export function SettingsModal() {
             className="px-3.5 py-2 rounded-full text-xs font-extrabold shrink-0"
             style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
           >
-            Change / Upload
+            {t('settings.wallpaperChange')}
           </button>
         </div>
 
@@ -244,7 +333,7 @@ export function SettingsModal() {
             style={{ color: 'var(--mut)' }}
           >
             <UserCog className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
-            <span>Your Profile &amp; Currency</span>
+            <span>{t('settings.profileTitle')}</span>
           </span>
 
           <div className="space-y-2">
@@ -252,8 +341,8 @@ export function SettingsModal() {
               type="text"
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="Display name"
-              aria-label="Display name"
+              placeholder={t('auth.namePlaceholder')}
+              aria-label={t('auth.yourName')}
               className="w-full px-3.5 py-2 rounded-full text-xs font-semibold border"
               style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />
@@ -262,20 +351,20 @@ export function SettingsModal() {
                 data-testid="settings-gender-select"
                 value={genderInput}
                 onChange={(e) => setGenderInput(e.target.value as UserGender)}
-                aria-label="Gender"
+                aria-label={t('auth.gender')}
                 className="px-3 py-2 rounded-full text-xs font-semibold border"
                 style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
               >
-                <option value="female">Female</option>
-                <option value="male">Male</option>
-                <option value="other">Other</option>
+                <option value="female">{t('auth.female')}</option>
+                <option value="male">{t('auth.male')}</option>
+                <option value="other">{t('auth.other')}</option>
               </select>
 
               <select
                 data-testid="settings-currency-select"
                 value={currencyInput}
                 onChange={(e) => setCurrencyInput(e.target.value)}
-                aria-label="Preferred currency"
+                aria-label={t('auth.currency')}
                 className="px-3 py-2 rounded-full text-xs font-semibold border"
                 style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
               >
@@ -292,7 +381,7 @@ export function SettingsModal() {
               className="w-full py-2 rounded-full text-xs font-extrabold disabled:opacity-60"
               style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
             >
-              {profileBusy ? 'Saving…' : 'Save Profile & Currency'}
+              {profileBusy ? t('common.saving') : t('settings.saveProfile')}
             </button>
           </div>
         </form>
@@ -307,12 +396,12 @@ export function SettingsModal() {
             style={{ color: 'var(--mut)' }}
           >
             <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
-            <span>Health &amp; Care Privacy</span>
+            <span>{t('settings.healthPrivacyTitle')}</span>
           </span>
 
           <div className="space-y-2 text-xs">
             <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span className="font-semibold">Use Health &amp; Wellness tracker</span>
+              <span className="font-semibold">{t('settings.useGeneralHealth')}</span>
               <input
                 type="checkbox"
                 checked={prefs.generalHealthEnabled}
@@ -321,14 +410,15 @@ export function SettingsModal() {
                   void handleTogglePref(
                     e.target.checked
                       ? { generalHealthEnabled: true }
-                      : { generalHealthEnabled: false, shareGeneralHealthWithPartner: false }
+                      : { generalHealthEnabled: false, shareGeneralHealthWithPartner: false },
+                    'Health privacy updated'
                   )
                 }
                 className="accent-[var(--acc)] w-4 h-4"
               />
             </label>
             <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span className="font-semibold">Share Health &amp; Wellness with partner</span>
+              <span className="font-semibold">{t('settings.shareGeneralHealth')}</span>
               <input
                 type="checkbox"
                 checked={prefs.shareGeneralHealthWithPartner}
@@ -337,14 +427,15 @@ export function SettingsModal() {
                   void handleTogglePref(
                     e.target.checked
                       ? { generalHealthEnabled: true, shareGeneralHealthWithPartner: true }
-                      : { shareGeneralHealthWithPartner: false }
+                      : { shareGeneralHealthWithPartner: false },
+                    'Health privacy updated'
                   )
                 }
                 className="accent-[var(--acc)] w-4 h-4"
               />
             </label>
             <label className="flex items-center justify-between gap-2 cursor-pointer pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
-              <span className="font-semibold">Use Period &amp; Cycle tracker</span>
+              <span className="font-semibold">{t('settings.usePeriod')}</span>
               <input
                 type="checkbox"
                 checked={prefs.periodTrackingEnabled}
@@ -353,14 +444,15 @@ export function SettingsModal() {
                   void handleTogglePref(
                     e.target.checked
                       ? { periodTrackingEnabled: true }
-                      : { periodTrackingEnabled: false, sharePeriodWithPartner: false }
+                      : { periodTrackingEnabled: false, sharePeriodWithPartner: false },
+                    'Health privacy updated'
                   )
                 }
                 className="accent-[var(--acc)] w-4 h-4"
               />
             </label>
             <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span className="font-semibold">Share Period &amp; Cycle with partner</span>
+              <span className="font-semibold">{t('settings.sharePeriod')}</span>
               <input
                 type="checkbox"
                 checked={prefs.sharePeriodWithPartner}
@@ -369,7 +461,8 @@ export function SettingsModal() {
                   void handleTogglePref(
                     e.target.checked
                       ? { periodTrackingEnabled: true, sharePeriodWithPartner: true }
-                      : { sharePeriodWithPartner: false }
+                      : { sharePeriodWithPartner: false },
+                    'Health privacy updated'
                   )
                 }
                 className="accent-[var(--acc)] w-4 h-4"
@@ -386,7 +479,7 @@ export function SettingsModal() {
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
               <HeartHandshake className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
-              <span>1-to-1 Partner Pairing</span>
+              <span>{t('settings.pairingTitle')}</span>
             </span>
             {pairStatus?.pairCode && (
               <button
@@ -401,14 +494,12 @@ export function SettingsModal() {
             )}
           </div>
 
-          {pairError && (
-            <p className="text-xs font-bold text-[#e11d48]">{pairError}</p>
-          )}
+          {pairError && <p className="text-xs font-bold text-[#e11d48]">{pairError}</p>}
 
           {pairStatus?.paired && pairStatus.partner ? (
             <div className="space-y-2.5">
               <div className="text-sm font-bold">
-                Paired with <span style={{ color: 'var(--acc)' }}>{pairStatus.partner.displayName}</span>
+                {t('topbar.pairedWith', { name: pairStatus.partner.displayName })}
                 <p className="text-xs font-medium mt-0.5" style={{ color: 'var(--mut)' }}>
                   {pairStatus.partner.email}
                 </p>
@@ -422,7 +513,7 @@ export function SettingsModal() {
                   style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
                 >
                   <Link2Off className="w-3.5 h-3.5" />
-                  <span>Unpair partner</span>
+                  <span>{t('settings.unpair')}</span>
                 </button>
               ) : (
                 <div className="flex items-center gap-2">
@@ -433,7 +524,7 @@ export function SettingsModal() {
                     onClick={() => void handleUnpair()}
                     className="px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-[#e11d48] text-white disabled:opacity-60"
                   >
-                    {pairBusy ? 'Unpairing…' : 'Confirm Unpair'}
+                    {pairBusy ? 'Unpairing…' : t('settings.confirmUnpair')}
                   </button>
                   <button
                     type="button"
@@ -441,7 +532,7 @@ export function SettingsModal() {
                     className="px-3 py-1.5 rounded-full text-xs font-bold border"
                     style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </button>
                 </div>
               )}
@@ -449,12 +540,12 @@ export function SettingsModal() {
           ) : (
             <form onSubmit={handlePair} className="space-y-2">
               <p className="text-xs" style={{ color: 'var(--mut)' }}>
-                Enter your partner’s pairing code or email to connect 1-to-1:
+                {t('pair.inputLabel')}:
               </p>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="XXXX-XXXX or email"
+                  placeholder={t('pair.inputPlaceholder')}
                   value={partnerCodeInput}
                   onChange={(e) => setPartnerCodeInput(e.target.value)}
                   disabled={pairBusy}
@@ -467,7 +558,7 @@ export function SettingsModal() {
                   className="px-4 py-2 rounded-full text-xs font-extrabold shrink-0 disabled:opacity-60"
                   style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                 >
-                  {pairBusy ? 'Pairing…' : 'Pair'}
+                  {pairBusy ? '…' : 'Pair'}
                 </button>
               </div>
             </form>
@@ -476,7 +567,7 @@ export function SettingsModal() {
 
         <div className="space-y-2">
           <label className="block text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-            Anniversary start date
+            {t('settings.anniversary')}
           </label>
           <div className="flex gap-2">
             <input
@@ -492,14 +583,14 @@ export function SettingsModal() {
               className="px-4 py-2 rounded-full text-sm font-bold"
               style={{ background: 'var(--soft)', color: 'var(--acc)' }}
             >
-              Save
+              {t('common.save')}
             </button>
           </div>
         </div>
 
         <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--line)' }}>
           <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
-            Backup &amp; restore
+            {t('settings.backup')}
           </p>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -509,7 +600,7 @@ export function SettingsModal() {
               style={{ background: 'var(--hero)', color: 'var(--acc)' }}
             >
               <Download className="w-4 h-4" />
-              Export JSON
+              {t('settings.exportJson')}
             </button>
             <button
               type="button"
@@ -518,7 +609,7 @@ export function SettingsModal() {
               style={{ background: 'var(--hero)', color: 'var(--acc)' }}
             >
               <Upload className="w-4 h-4" />
-              Import JSON
+              {t('settings.importJson')}
             </button>
           </div>
           <input ref={importRef} type="file" accept="application/json" hidden onChange={handleImportFile} />
@@ -533,7 +624,7 @@ export function SettingsModal() {
             style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Clear workspace data
+            {t('settings.clearData')}
           </button>
         </div>
       </div>
