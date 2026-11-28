@@ -51,12 +51,23 @@ function formatShortDate(iso: string): string {
 }
 
 export function CancerCareTab() {
-  const { state, activePartner, updateHealth, addEvent, openRooms, showToast } = useSpace();
+  const {
+    state,
+    activePartner,
+    activeDisplayName,
+    resolveSlotLabel,
+    updateHealth,
+    addEvent,
+    openRooms,
+    showToast,
+  } = useSpace();
   const care = state.health.cancerCare;
   const todayIso = toIsoDate(new Date());
 
   const patientPartner: PartnerName = care.patientPartner;
   const caregiverPartner: PartnerName = patientPartner === 'Syasya' ? 'Yousef' : 'Syasya';
+  const patientLabel = resolveSlotLabel(patientPartner);
+  const caregiverLabel = resolveSlotLabel(caregiverPartner);
 
   const [roleView, setRoleView] = useState<'patient' | 'caregiver'>(
     activePartner === patientPartner ? 'patient' : 'caregiver'
@@ -115,7 +126,8 @@ export function CancerCareTab() {
 
   const handleSwapRoles = () => {
     const nextPatient: PartnerName = patientPartner === 'Syasya' ? 'Yousef' : 'Syasya';
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+    const nextPatientLabel = resolveSlotLabel(nextPatient);
+    const nextCaregiverLabel = resolveSlotLabel(patientPartner);
     updateHealth(
       (prev) => ({
         ...prev,
@@ -126,16 +138,15 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} updated care roles`,
-        detail: `${nextPatient} (Patient) · ${patientPartner} (Caregiver)`,
+        headline: `${activeDisplayName} updated care roles`,
+        detail: `${nextPatientLabel} (Patient) · ${nextCaregiverLabel} (Caregiver)`,
       }
     );
-    showToast(`Care roles updated: ${nextPatient} (Patient) · ${patientPartner} (Caregiver)`);
+    showToast(`Care roles updated: ${nextPatientLabel} (Patient) · ${nextCaregiverLabel} (Caregiver)`);
   };
 
   const handleSelectSignal = (signalId: CareStatusSignalId) => {
     const meta = getCareStatusMeta(signalId);
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -148,7 +159,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} updated care check-in`,
+        headline: `${activeDisplayName} updated care check-in`,
         detail: meta.label,
       }
     );
@@ -158,7 +169,6 @@ export function CancerCareTab() {
   const handleAdjustHydration = (delta: number) => {
     const next = Math.max(0, Math.min(20, todayHydration + delta));
     if (next === todayHydration) return;
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -170,7 +180,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} updated hydration`,
+        headline: `${activeDisplayName} updated hydration`,
         detail: `${next} of ${care.hydrationGoalGlasses} glasses today`,
       }
     );
@@ -179,7 +189,6 @@ export function CancerCareTab() {
   const handlePostSupportMessage = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -199,7 +208,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} sent a care note`,
+        headline: `${activeDisplayName} sent a care note`,
         detail: trimmed.slice(0, 72),
       }
     );
@@ -219,7 +228,6 @@ export function CancerCareTab() {
       parsedTemp = clamped;
     }
     setSymptomError(null);
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -245,7 +253,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} logged a daily care check-in`,
+        headline: `${activeDisplayName} logged a daily care check-in`,
         detail: `Energy ${energyLevel}/5 · Pain ${painLevel}/10 · Nausea ${nauseaLevel}/5`,
       }
     );
@@ -258,7 +266,6 @@ export function CancerCareTab() {
   const handleToggleMedication = (medId: string) => {
     const target = care.medications.find((m) => m.id === medId);
     const wasTaken = target?.takenDates.includes(todayIso) ?? false;
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -271,7 +278,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} ${wasTaken ? 'unchecked' : 'marked taken'} ${target?.name || 'medication'}`,
+        headline: `${activeDisplayName} ${wasTaken ? 'unchecked' : 'marked taken'} ${target?.name || 'medication'}`,
         detail: `${target?.scheduleTime || 'Today'} in Medications`,
       }
     );
@@ -281,7 +288,6 @@ export function CancerCareTab() {
     e.preventDefault();
     if (!medName.trim()) return;
     const trimmedName = medName.trim();
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -302,7 +308,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} added medication “${trimmedName}”`,
+        headline: `${activeDisplayName} added medication “${trimmedName}”`,
         detail: `${medTime.trim() || 'Daily'} · ${medDosage.trim() || 'As prescribed'}`,
       }
     );
@@ -317,7 +323,6 @@ export function CancerCareTab() {
     e.preventDefault();
     if (!apptTitle.trim() || !apptDate) return;
     const trimmedTitle = apptTitle.trim();
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -339,7 +344,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} scheduled “${trimmedTitle}”`,
+        headline: `${activeDisplayName} scheduled “${trimmedTitle}”`,
         detail: `${formatShortDate(apptDate)} · ${apptTime.trim() || 'TBD'}`,
       }
     );
@@ -365,7 +370,6 @@ export function CancerCareTab() {
     e.preventDefault();
     const trimmed = questionDraft.trim();
     if (!trimmed) return;
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
@@ -384,7 +388,7 @@ export function CancerCareTab() {
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} added a doctor question`,
+        headline: `${activeDisplayName} added a doctor question`,
         detail: trimmed.slice(0, 90),
       }
     );
@@ -394,23 +398,22 @@ export function CancerCareTab() {
 
   const handleSaveCareTeam = (e: React.FormEvent) => {
     e.preventDefault();
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     updateHealth(
       (prev) => ({
         ...prev,
         cancerCare: {
           ...prev.cancerCare,
           careTeam: {
-            oncologist: teamDraft.oncologist.trim() || 'Add oncologist name & clinic',
-            nurseLine: teamDraft.nurseLine.trim() || 'Add 24h oncology nurse number',
-            hospital: teamDraft.hospital.trim() || 'Add treatment center / ward',
-            pharmacy: teamDraft.pharmacy.trim() || 'Add specialty pharmacy',
+            oncologist: teamDraft.oncologist.trim(),
+            nurseLine: teamDraft.nurseLine.trim(),
+            hospital: teamDraft.hospital.trim(),
+            pharmacy: teamDraft.pharmacy.trim(),
           },
         },
       }),
       {
         hub: 'cancer',
-        headline: `${emoji} ${activePartner} updated Care Team contacts`,
+        headline: `${activeDisplayName} updated Care Team contacts`,
         detail: teamDraft.oncologist.trim() || 'Oncology clinic & nurse line updated',
       }
     );
@@ -435,7 +438,7 @@ export function CancerCareTab() {
               color: roleView === 'patient' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
-            Patient Check-In ({patientPartner})
+            Patient Check-In ({patientLabel})
           </button>
           <button
             type="button"
@@ -446,7 +449,7 @@ export function CancerCareTab() {
               color: roleView === 'caregiver' ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
-            Caregiver Support ({caregiverPartner})
+            Caregiver Support ({caregiverLabel})
           </button>
         </div>
 
@@ -465,11 +468,14 @@ export function CancerCareTab() {
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
           <div className="space-y-1.5">
             <p className="text-xs font-bold uppercase tracking-[0.09em]" style={{ color: 'var(--mut)' }}>
-              Live Partner Care Status · {patientPartner} & {caregiverPartner}
+              Live Partner Care Status · {patientLabel} &amp; {caregiverLabel}
             </p>
             <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">{activeStatus.label}</h2>
             <p className="text-xs font-semibold" style={{ color: 'var(--mut)' }}>
-              Updated by {care.signalUpdatedBy} · {formatScratchpadTimestamp(care.signalUpdatedAt)} · Personal care companion (always follow your oncology team’s medical advice)
+              {care.signalUpdatedAt > 0
+                ? `Updated by ${resolveSlotLabel(care.signalUpdatedBy)} · ${formatScratchpadTimestamp(care.signalUpdatedAt)}`
+                : 'No status check-in logged yet'}{' '}
+              · Personal care companion (always follow your oncology team’s medical advice)
             </p>
           </div>
           <button
@@ -520,7 +526,7 @@ export function CancerCareTab() {
           <HeartHandshake className="w-5 h-5 shrink-0 mt-0.5" style={{ color: 'var(--acc)' }} />
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.07em]" style={{ color: 'var(--mut)' }}>
-              Support cue for {caregiverPartner}
+              Support cue for {caregiverLabel}
             </p>
             <p className="text-sm font-medium mt-0.5 leading-relaxed">{activeStatus.guidanceForCaregiver}</p>
           </div>
@@ -532,7 +538,7 @@ export function CancerCareTab() {
         {/* Caregiver Comfort & Shared Support Feed */}
         <section className="surface-card p-5 sm:p-6 space-y-4">
           <div>
-            <h3 className="text-lg font-extrabold tracking-tight">Caregiver & Patient Support Feed</h3>
+            <h3 className="text-lg font-extrabold tracking-tight">Caregiver &amp; Patient Support Feed</h3>
             <p className="text-xs font-medium mt-0.5" style={{ color: 'var(--mut)' }}>
               Zero-pressure check-ins, gentle reminders, and words of strength
             </p>
@@ -572,7 +578,7 @@ export function CancerCareTab() {
               type="text"
               value={supportDraft}
               onChange={(e) => setSupportDraft(e.target.value)}
-              placeholder={`Leave a warm note as ${activePartner}...`}
+              placeholder={`Leave a warm note as ${activeDisplayName}...`}
               className="flex-1 min-w-0 px-3.5 py-2.5 rounded-[14px] border text-sm"
               style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />
@@ -587,21 +593,30 @@ export function CancerCareTab() {
           </form>
 
           <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
-            {care.supportFeed.map((item) => (
-              <div
-                key={item.id}
-                className="p-3.5 rounded-[16px] border space-y-1"
-                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold">
-                    {item.sender} · <span className="capitalize font-semibold" style={{ color: 'var(--mut)' }}>{item.role}</span>
-                  </span>
-                  <span style={{ color: 'var(--mut)' }}>{formatScratchpadTimestamp(item.createdAt)}</span>
+            {care.supportFeed.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--mut)' }}>
+                No support notes yet. Tap a comfort note or write one above.
+              </p>
+            ) : (
+              care.supportFeed.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3.5 rounded-[16px] border space-y-1"
+                  style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold">
+                      {resolveSlotLabel(item.sender)} ·{' '}
+                      <span className="capitalize font-semibold" style={{ color: 'var(--mut)' }}>
+                        {item.role}
+                      </span>
+                    </span>
+                    <span style={{ color: 'var(--mut)' }}>{formatScratchpadTimestamp(item.createdAt)}</span>
+                  </div>
+                  <p className="text-sm leading-relaxed">{item.text}</p>
                 </div>
-                <p className="text-sm leading-relaxed">{item.text}</p>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
 
@@ -814,7 +829,7 @@ export function CancerCareTab() {
                             }),
                             {
                               hub: 'cancer',
-                              headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a symptom log`,
+                              headline: `${activeDisplayName} removed a symptom log`,
                               detail: `Entry from ${formatShortDate(log.date)}`,
                             }
                           )
@@ -929,65 +944,71 @@ export function CancerCareTab() {
           )}
 
           <div className="space-y-2">
-            {care.medications.map((med) => {
-              const taken = med.takenDates.includes(todayIso);
-              return (
-                <div
-                  key={med.id}
-                  className="p-3.5 rounded-[16px] border flex items-center justify-between gap-3"
-                  style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleToggleMedication(med.id)}
-                    aria-pressed={taken}
-                    aria-label={`${taken ? 'Unmark' : 'Mark'} ${med.name} as taken today`}
-                    className="flex items-start gap-3 text-left flex-1 min-w-0"
+            {care.medications.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--mut)' }}>
+                No medications added yet. Tap Add Med to log your schedule.
+              </p>
+            ) : (
+              care.medications.map((med) => {
+                const taken = med.takenDates.includes(todayIso);
+                return (
+                  <div
+                    key={med.id}
+                    className="p-3.5 rounded-[16px] border flex items-center justify-between gap-3"
+                    style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
                   >
-                    <span
-                      className="w-6 h-6 rounded-[8px] border flex items-center justify-center shrink-0 mt-0.5"
-                      style={{
-                        background: taken ? 'var(--ok)' : 'var(--card)',
-                        borderColor: taken ? 'var(--ok)' : 'var(--line)',
-                        color: '#ffffff',
-                      }}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMedication(med.id)}
+                      aria-pressed={taken}
+                      aria-label={`${taken ? 'Unmark' : 'Mark'} ${med.name} as taken today`}
+                      className="flex items-start gap-3 text-left flex-1 min-w-0"
                     >
-                      {taken && <Check className="w-3.5 h-3.5" />}
-                    </span>
-                    <div className="min-w-0">
-                      <p className={`text-sm font-bold ${taken ? 'line-through opacity-70' : ''}`}>{med.name}</p>
-                      <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
-                        {med.scheduleTime} · {med.dosage} · {med.purpose}
-                      </p>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateHealth(
-                        (prev) => ({
-                          ...prev,
-                          cancerCare: {
-                            ...prev.cancerCare,
-                            medications: prev.cancerCare.medications.filter((m) => m.id !== med.id),
-                          },
-                        }),
-                        {
-                          hub: 'cancer',
-                          headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed medication “${med.name}”`,
-                          detail: 'Updated daily medication schedule',
-                        }
-                      )
-                    }
-                    aria-label={`Delete ${med.name}`}
-                    className="p-2 rounded-[10px]"
-                    style={{ color: 'var(--mut)' }}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              );
-            })}
+                      <span
+                        className="w-6 h-6 rounded-[8px] border flex items-center justify-center shrink-0 mt-0.5"
+                        style={{
+                          background: taken ? 'var(--ok)' : 'var(--card)',
+                          borderColor: taken ? 'var(--ok)' : 'var(--line)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {taken && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                      <div className="min-w-0">
+                        <p className={`text-sm font-bold ${taken ? 'line-through opacity-70' : ''}`}>{med.name}</p>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
+                          {med.scheduleTime} · {med.dosage} · {med.purpose}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateHealth(
+                          (prev) => ({
+                            ...prev,
+                            cancerCare: {
+                              ...prev.cancerCare,
+                              medications: prev.cancerCare.medications.filter((m) => m.id !== med.id),
+                            },
+                          }),
+                          {
+                            hub: 'cancer',
+                            headline: `${activeDisplayName} removed medication “${med.name}”`,
+                            detail: 'Updated daily medication schedule',
+                          }
+                        )
+                      }
+                      aria-label={`Delete ${med.name}`}
+                      className="p-2 rounded-[10px]"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </section>
 
@@ -1098,59 +1119,65 @@ export function CancerCareTab() {
           )}
 
           <div className="space-y-2.5">
-            {care.appointments.map((appt) => (
-              <div
-                key={appt.id}
-                className="p-3.5 rounded-[16px] border space-y-2"
-                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.06em]" style={{ color: 'var(--acc)' }}>
-                      {APPOINTMENT_CATEGORY_LABELS[appt.category]} · {formatShortDate(appt.date)} · {appt.time}
-                    </p>
-                    <h4 className="text-sm font-extrabold mt-0.5">{appt.title}</h4>
-                    <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
-                      {appt.location}
-                      {appt.notes ? ` · ${appt.notes}` : ''}
-                    </p>
+            {care.appointments.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--mut)' }}>
+                No upcoming visits scheduled yet. Tap Add Visit to log an appointment.
+              </p>
+            ) : (
+              care.appointments.map((appt) => (
+                <div
+                  key={appt.id}
+                  className="p-3.5 rounded-[16px] border space-y-2"
+                  style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-[0.06em]" style={{ color: 'var(--acc)' }}>
+                        {APPOINTMENT_CATEGORY_LABELS[appt.category]} · {formatShortDate(appt.date)} · {appt.time}
+                      </p>
+                      <h4 className="text-sm font-extrabold mt-0.5">{appt.title}</h4>
+                      <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
+                        {appt.location}
+                        {appt.notes ? ` · ${appt.notes}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateHealth(
+                          (prev) => ({
+                            ...prev,
+                            cancerCare: {
+                              ...prev.cancerCare,
+                              appointments: prev.cancerCare.appointments.filter((a) => a.id !== appt.id),
+                            },
+                          }),
+                          {
+                            hub: 'cancer',
+                            headline: `${activeDisplayName} removed visit “${appt.title}”`,
+                            detail: `${formatShortDate(appt.date)} · ${appt.time}`,
+                          }
+                        )
+                      }
+                      aria-label={`Delete appointment ${appt.title}`}
+                      className="p-1.5"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      updateHealth(
-                        (prev) => ({
-                          ...prev,
-                          cancerCare: {
-                            ...prev.cancerCare,
-                            appointments: prev.cancerCare.appointments.filter((a) => a.id !== appt.id),
-                          },
-                        }),
-                        {
-                          hub: 'cancer',
-                          headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed visit “${appt.title}”`,
-                          detail: `${formatShortDate(appt.date)} · ${appt.time}`,
-                        }
-                      )
-                    }
-                    aria-label={`Delete appointment ${appt.title}`}
-                    className="p-1.5"
-                    style={{ color: 'var(--mut)' }}
+                    onClick={() => handleSyncAppointmentToCalendar(appt)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-xs font-bold border min-h-[34px]"
+                    style={{ background: 'var(--card)', borderColor: 'var(--line)', color: 'var(--ink)' }}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <CalendarPlus className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+                    <span>Add to Shared Calendar</span>
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleSyncAppointmentToCalendar(appt)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-xs font-bold border min-h-[34px]"
-                  style={{ background: 'var(--card)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
-                  <span>Add to Shared Calendar</span>
-                </button>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
 
@@ -1189,81 +1216,87 @@ export function CancerCareTab() {
           </form>
 
           <div className="space-y-2">
-            {care.doctorQuestions.map((dq) => (
-              <div
-                key={dq.id}
-                className="p-3 rounded-[14px] border flex items-start justify-between gap-2.5"
-                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateHealth(
-                      (prev) => ({
-                        ...prev,
-                        cancerCare: {
-                          ...prev.cancerCare,
-                          doctorQuestions: prev.cancerCare.doctorQuestions.map((q) =>
-                            q.id === dq.id ? { ...q, answered: !q.answered } : q
-                          ),
-                        },
-                      }),
-                      {
-                        hub: 'cancer',
-                        headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} marked doctor question ${dq.answered ? 'open' : 'answered'}`,
-                        detail: dq.question.slice(0, 90),
-                      }
-                    )
-                  }
-                  aria-pressed={dq.answered}
-                  aria-label={`Mark question "${dq.question}" as ${dq.answered ? 'unanswered' : 'answered'}`}
-                  className="flex items-start gap-2.5 text-left flex-1 min-w-0"
+            {care.doctorQuestions.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--mut)' }}>
+                No questions saved yet. Jot down anything you’d like to ask at the next visit.
+              </p>
+            ) : (
+              care.doctorQuestions.map((dq) => (
+                <div
+                  key={dq.id}
+                  className="p-3 rounded-[14px] border flex items-start justify-between gap-2.5"
+                  style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
                 >
-                  <span
-                    className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
-                    style={{
-                      background: dq.answered ? 'var(--ok)' : 'var(--card)',
-                      borderColor: dq.answered ? 'var(--ok)' : 'var(--line)',
-                      color: '#ffffff',
-                    }}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateHealth(
+                        (prev) => ({
+                          ...prev,
+                          cancerCare: {
+                            ...prev.cancerCare,
+                            doctorQuestions: prev.cancerCare.doctorQuestions.map((q) =>
+                              q.id === dq.id ? { ...q, answered: !q.answered } : q
+                            ),
+                          },
+                        }),
+                        {
+                          hub: 'cancer',
+                          headline: `${activeDisplayName} marked doctor question ${dq.answered ? 'open' : 'answered'}`,
+                          detail: dq.question.slice(0, 90),
+                        }
+                      )
+                    }
+                    aria-pressed={dq.answered}
+                    aria-label={`Mark question "${dq.question}" as ${dq.answered ? 'unanswered' : 'answered'}`}
+                    className="flex items-start gap-2.5 text-left flex-1 min-w-0"
                   >
-                    {dq.answered && <Check className="w-3 h-3" />}
-                  </span>
-                  <div className="min-w-0">
-                    <p className={`text-sm font-medium ${dq.answered ? 'line-through opacity-70' : ''}`}>
-                      {dq.question}
-                    </p>
-                    <p className="text-[11px] mt-0.5" style={{ color: 'var(--mut)' }}>
-                      Added by {dq.addedBy}
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateHealth(
-                      (prev) => ({
-                        ...prev,
-                        cancerCare: {
-                          ...prev.cancerCare,
-                          doctorQuestions: prev.cancerCare.doctorQuestions.filter((q) => q.id !== dq.id),
-                        },
-                      }),
-                      {
-                        hub: 'cancer',
-                        headline: `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} removed a doctor question`,
-                        detail: dq.question.slice(0, 90),
-                      }
-                    )
-                  }
-                  aria-label={`Delete question "${dq.question}"`}
-                  className="p-1.5"
-                  style={{ color: 'var(--mut)' }}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+                    <span
+                      className="w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5"
+                      style={{
+                        background: dq.answered ? 'var(--ok)' : 'var(--card)',
+                        borderColor: dq.answered ? 'var(--ok)' : 'var(--line)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      {dq.answered && <Check className="w-3 h-3" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className={`text-sm font-medium ${dq.answered ? 'line-through opacity-70' : ''}`}>
+                        {dq.question}
+                      </p>
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--mut)' }}>
+                        Added by {resolveSlotLabel(dq.addedBy)}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateHealth(
+                        (prev) => ({
+                          ...prev,
+                          cancerCare: {
+                            ...prev.cancerCare,
+                            doctorQuestions: prev.cancerCare.doctorQuestions.filter((q) => q.id !== dq.id),
+                          },
+                        }),
+                        {
+                          hub: 'cancer',
+                          headline: `${activeDisplayName} removed a doctor question`,
+                          detail: dq.question.slice(0, 90),
+                        }
+                      )
+                    }
+                    aria-label={`Delete question "${dq.question}"`}
+                    className="p-1.5"
+                    style={{ color: 'var(--mut)' }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
           </div>
         </section>
 
@@ -1340,7 +1373,7 @@ export function CancerCareTab() {
                   <dt className="text-[11px] font-bold uppercase tracking-[0.07em]" style={{ color: 'var(--mut)' }}>
                     {row.label}
                   </dt>
-                  <dd className="text-sm font-bold mt-1">{row.value}</dd>
+                  <dd className="text-sm font-bold mt-1">{row.value || 'Not added yet'}</dd>
                 </div>
               ))}
             </dl>

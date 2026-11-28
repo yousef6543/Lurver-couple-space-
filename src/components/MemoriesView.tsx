@@ -39,7 +39,7 @@ function compressImageToDataUrl(file: File): Promise<string> {
 }
 
 export function MemoriesView() {
-  const { state, addMemory, toggleFavoriteMemory, deleteMemory, activePartner } = useSpace();
+  const { state, addMemory, toggleFavoriteMemory, deleteMemory, activePartner, resolveSlotLabel } = useSpace();
 
   const [tagFilter, setTagFilter] = useState<'All' | 'Favorites' | SharedMemory['tag']>('All');
   const [composerOpen, setComposerOpen] = useState(false);
@@ -47,7 +47,7 @@ export function MemoriesView() {
 
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
-  const [location, setLocation] = useState('Kuala Lumpur ↔ Cairo');
+  const [location, setLocation] = useState('');
   const [date, setDate] = useState(toIsoDate(new Date()));
   const [tag, setTag] = useState<SharedMemory['tag']>('Everyday');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
@@ -200,8 +200,8 @@ export function MemoriesView() {
             onClick={() => setTagFilter(t)}
             className="px-4 py-2 rounded-full text-xs font-bold"
             style={{
-              background: tagFilter === t ? 'var(--soft)' : 'var(--card)',
-              color: tagFilter === t ? 'var(--acc)' : 'var(--ink)',
+              background: tagFilter === t ? 'var(--acc)' : 'var(--card)',
+              color: tagFilter === t ? 'var(--acc-ink)' : 'var(--ink)',
             }}
           >
             {t}
@@ -210,6 +210,14 @@ export function MemoriesView() {
       </div>
 
       {/* Memories Grid */}
+      {filtered.length === 0 ? (
+        <section className="surface-card p-10 text-center space-y-2">
+          <p className="text-lg font-extrabold">No memories saved yet</p>
+          <p className="text-sm max-w-md mx-auto" style={{ color: 'var(--mut)' }}>
+            Capture your favorite moments, photos, and milestones together using the Add memory button above.
+          </p>
+        </section>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {filtered.map((mem) => {
           const cover = COVER_STYLES[mem.paletteSeed % COVER_STYLES.length];
@@ -278,7 +286,7 @@ export function MemoriesView() {
               <div className="flex items-center justify-between pt-3 border-t text-xs" style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}>
                 <span className="inline-flex items-center gap-1 truncate">
                   <MapPin className="w-3.5 h-3.5 shrink-0" />
-                  {mem.location} · {mem.author}
+                  {mem.location} · {resolveSlotLabel(mem.author)}
                 </span>
                 <button
                   type="button"
@@ -294,6 +302,7 @@ export function MemoriesView() {
           );
         })}
       </div>
+      )}
 
       {/* Lightbox Modal */}
       {lightbox && (
@@ -313,7 +322,7 @@ export function MemoriesView() {
                 <div>
                   <h3 className="text-2xl font-extrabold">{lightbox.title}</h3>
                   <p className="text-xs font-semibold" style={{ color: 'var(--mut)' }}>
-                    {lightbox.date} · {lightbox.location} · Added by {lightbox.author}
+                    {lightbox.date} · {lightbox.location} · Added by {resolveSlotLabel(lightbox.author)}
                   </p>
                 </div>
                 <button

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSpace } from '../context/SpaceContext';
+import { BackgroundWallpaper } from './BackgroundWallpaper';
 
 export function PairingGateView() {
   const {
@@ -65,7 +66,7 @@ export function PairingGateView() {
       data-testid="pairing-gate-view"
       className="relative min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto"
     >
-      <div className="space-bg" aria-hidden="true" />
+      <BackgroundWallpaper />
 
       {/* Top utility bar */}
       <div className="fixed top-4 right-4 z-20 flex items-center gap-2">

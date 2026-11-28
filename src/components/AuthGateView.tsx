@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
-import { Heart, Lock, LogIn, Mail, Moon, ShieldCheck, Sun, User, UserPlus } from 'lucide-react';
+import { Coins, Heart, Lock, LogIn, Mail, Moon, ShieldCheck, Sun, User, UserPlus, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSpace } from '../context/SpaceContext';
+import { DEFAULT_CURRENCY_CODE, SUPPORTED_CURRENCIES } from '../utils/currencyLogic';
+import type { UserGender } from '../utils/pairingLogic';
+import { BackgroundWallpaper } from './BackgroundWallpaper';
 
 type AuthMode = 'signin' | 'signup';
 
@@ -13,6 +16,8 @@ export function AuthGateView() {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [gender, setGender] = useState<UserGender | ''>('');
+  const [currency, setCurrency] = useState<string>(DEFAULT_CURRENCY_CODE);
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -37,6 +42,10 @@ export function AuthGateView() {
         setLocalError('Please enter your name (at least 2 characters).');
         return;
       }
+      if (!gender) {
+        setLocalError('Please choose your gender to personalize your space.');
+        return;
+      }
       if (password.length < 8) {
         setLocalError('Password must be at least 8 characters long.');
         return;
@@ -49,7 +58,7 @@ export function AuthGateView() {
     setSubmitting(true);
     try {
       if (mode === 'signup') {
-        await registerWithEmail(displayName, cleanEmail, password);
+        await registerWithEmail(displayName, cleanEmail, password, gender as UserGender, currency);
       } else {
         await signInWithEmail(cleanEmail, password);
       }
@@ -76,7 +85,7 @@ export function AuthGateView() {
       data-testid="auth-gate-view"
       className="relative min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto"
     >
-      <div className="space-bg" aria-hidden="true" />
+      <BackgroundWallpaper />
 
       {/* Top-right visual theme toggle (does not authenticate or switch accounts) */}
       <div className="fixed top-4 right-4 z-20 flex items-center gap-2">
@@ -162,37 +171,110 @@ export function AuthGateView() {
 
           <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
             {mode === 'signup' && (
-              <div>
-                <label
-                  htmlFor="auth-display-name"
-                  className="block text-xs font-bold uppercase tracking-wider mb-1.5"
-                  style={{ color: 'var(--mut)' }}
-                >
-                  Your Name
-                </label>
-                <div className="relative">
-                  <User
-                    className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              <>
+                <div>
+                  <label
+                    htmlFor="auth-display-name"
+                    className="block text-xs font-bold uppercase tracking-wider mb-1.5"
                     style={{ color: 'var(--mut)' }}
-                  />
-                  <input
-                    id="auth-display-name"
-                    data-testid="auth-name-input"
-                    type="text"
-                    autoComplete="name"
-                    placeholder="e.g. Syasya or Yousef"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    disabled={submitting}
-                    className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
-                    style={{
-                      background: 'var(--wall)',
-                      borderColor: 'var(--line)',
-                      color: 'var(--ink)',
-                    }}
-                  />
+                  >
+                    Your Name
+                  </label>
+                  <div className="relative">
+                    <User
+                      className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      style={{ color: 'var(--mut)' }}
+                    />
+                    <input
+                      id="auth-display-name"
+                      data-testid="auth-name-input"
+                      type="text"
+                      autoComplete="name"
+                      placeholder="Your name"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      disabled={submitting}
+                      className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                      style={{
+                        background: 'var(--wall)',
+                        borderColor: 'var(--line)',
+                        color: 'var(--ink)',
+                      }}
+                    />
+                  </div>
                 </div>
-              </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="auth-gender"
+                      className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      Gender
+                    </label>
+                    <div className="relative">
+                      <Users
+                        className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        style={{ color: 'var(--mut)' }}
+                      />
+                      <select
+                        id="auth-gender"
+                        data-testid="auth-gender-select"
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value as UserGender | '')}
+                        disabled={submitting}
+                        className="w-full pl-10 pr-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                        style={{
+                          background: 'var(--wall)',
+                          borderColor: 'var(--line)',
+                          color: 'var(--ink)',
+                        }}
+                      >
+                        <option value="">Choose gender</option>
+                        <option value="female">Female</option>
+                        <option value="male">Male</option>
+                        <option value="other">Other</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-currency"
+                      className="block text-xs font-bold uppercase tracking-wider mb-1.5"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      Preferred Currency
+                    </label>
+                    <div className="relative">
+                      <Coins
+                        className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        style={{ color: 'var(--mut)' }}
+                      />
+                      <select
+                        id="auth-currency"
+                        data-testid="auth-currency-select"
+                        value={currency}
+                        onChange={(e) => setCurrency(e.target.value)}
+                        disabled={submitting}
+                        className="w-full pl-10 pr-3 py-2.5 rounded-2xl text-sm font-semibold border outline-none transition-colors"
+                        style={{
+                          background: 'var(--wall)',
+                          borderColor: 'var(--line)',
+                          color: 'var(--ink)',
+                        }}
+                      >
+                        {SUPPORTED_CURRENCIES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.code} ({c.symbol})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
 
             <div>

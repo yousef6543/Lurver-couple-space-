@@ -9,7 +9,11 @@ import {
   type SharedTask,
   type StudySessionLog,
 } from '../utils/spaceLogic';
-import { createSeedHealthState, type SharedHealthState } from '../utils/healthCareLogic';
+import {
+  createEmptyHealthState,
+  createSeedHealthState,
+  type SharedHealthState,
+} from '../utils/healthCareLogic';
 
 export interface ChatMessage {
   id: string;
@@ -61,6 +65,39 @@ export interface SharedSpaceState {
   chat: ChatStoreState;
   scratchpad: ScratchpadState;
   health: SharedHealthState;
+}
+
+export type WorkspaceSyncPayload = Omit<SharedSpaceState, 'health'>;
+
+export function createEmptyWorkspacePayload(): WorkspaceSyncPayload {
+  return {
+    anniversaryDate: '',
+    tasks: [],
+    events: [],
+    goals: [],
+    expenses: [],
+    studySessions: [],
+    memories: [],
+    activities: [],
+    chat: {
+      us: [],
+      sv: [],
+      streakCount: 0,
+      lastMomentDay: '',
+    },
+    scratchpad: {
+      content: '',
+      updatedBy: 'Syasya',
+      updatedAt: 0,
+    },
+  };
+}
+
+export function createEmptySpaceState(now: Date = new Date()): SharedSpaceState {
+  return {
+    ...createEmptyWorkspacePayload(),
+    health: createEmptyHealthState(now),
+  };
 }
 
 export function createSeedState(now: Date = new Date()): SharedSpaceState {

@@ -10,7 +10,9 @@ import {
 import { TopBar } from './TopBar';
 
 export function TasksView() {
-  const { state, toggleTask, addTask, deleteTask, openPlanner } = useSpace();
+  const { state, toggleTask, addTask, deleteTask, openPlanner, resolveSlotLabel } = useSpace();
+  const slotAName = resolveSlotLabel('Syasya');
+  const slotBName = resolveSlotLabel('Yousef');
 
   const [filter, setFilter] = useState<'all' | 'Syasya' | 'Yousef' | 'Both' | 'open' | 'done'>('all');
   const [query, setQuery] = useState('');
@@ -85,8 +87,8 @@ export function TasksView() {
             style={{ background: 'var(--side)', borderColor: 'var(--line)', color: 'var(--ink)' }}
           >
             <option value="Both">Both</option>
-            <option value="Syasya">Syasya</option>
-            <option value="Yousef">Yousef</option>
+            <option value="Syasya">{slotAName}</option>
+            <option value="Yousef">{slotBName}</option>
           </select>
           <select
             value={priority}
@@ -129,8 +131,8 @@ export function TasksView() {
                 ['all', 'All'],
                 ['open', 'Open'],
                 ['done', 'Completed'],
-                ['Syasya', 'Syasya'],
-                ['Yousef', 'Yousef'],
+                ['Syasya', slotAName],
+                ['Yousef', slotBName],
                 ['Both', 'Both'],
               ] as const
             ).map(([k, label]) => (
@@ -195,7 +197,7 @@ export function TasksView() {
                     {t.title}
                   </p>
                   <p className="text-xs sm:text-sm" style={{ color: 'var(--mut)' }}>
-                    {t.assignee} · {t.category} · {t.priority} priority
+                    {t.assignee === 'Both' ? 'Both' : resolveSlotLabel(t.assignee)} · {t.category} · {t.priority} priority
                   </p>
                 </div>
                 <div className="flex items-center gap-3">

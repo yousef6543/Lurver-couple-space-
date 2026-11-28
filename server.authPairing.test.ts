@@ -288,4 +288,262 @@ describe('Mandatory Auth, Strict Account Isolation & 1-to-1 Pairing Server Tests
 
     wsA.close();
   });
+
+  it('starts new users with zero data, persists gender/currency, enforces Cancer Care email exclusivity (403), redacts unshared health, and isolates workspace sync', async () => {
+    const base = `http://127.0.0.1:${port}`;
+
+    // 1. Register fresh regular users Maya (MYR, female) and Omar (EGP, male)
+    const regMaya = await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: 'Maya',
+        email: 'maya.fresh@example.com',
+        password: 'Password123!',
+        gender: 'female',
+        currency: 'MYR',
+      }),
+    });
+    assert.equal(regMaya.status, 201);
+    const maya = await regMaya.json();
+    assert.equal(maya.user.gender, 'female');
+    assert.equal(maya.user.currency, 'MYR');
+    assert.equal(maya.user.canAccessCancerCare, false);
+    assert.equal(maya.user.preferences.periodTrackingEnabled, false);
+    assert.equal(maya.user.preferences.sharePeriodWithPartner, false);
+    assert.equal(maya.user.preferences.generalHealthEnabled, false);
+    assert.equal(maya.user.preferences.shareGeneralHealthWithPartner, false);
+
+    // Fresh user starts with completely empty data
+    const mayaInit = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${maya.token}` },
+      })
+    ).json();
+    assert.equal(mayaInit.snapshot.notes.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.tasks.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.expenses.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.goals.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.memories.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.events.length, 0);
+    assert.equal(mayaInit.snapshot.workspace.chat.us.length, 0);
+    assert.equal(mayaInit.snapshot.health.period.loggedPeriodDates.length, 0);
+    assert.equal(mayaInit.snapshot.health.cancerCare.supportFeed.length, 0);
+
+    // Regular user CANNOT write to Cancer Care (403)
+    const forbiddenCancer = await fetch(`${base}/api/couple/health`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${maya.token}`,
+      },
+      body: JSON.stringify({
+        health: mayaInit.snapshot.health,
+        change: { hub: 'cancer', headline: 'Attempted unauthorized write' },
+      }),
+    });
+    assert.equal(forbiddenCancer.status, 403);
+
+    // Register Omar (male, EGP) and pair 1-to-1 with Maya
+    const regOmar = await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: 'Omar',
+        email: 'omar.fresh@example.com',
+        password: 'Password456!',
+        gender: 'male',
+        currency: 'EGP',
+      }),
+    });
+    assert.equal(regOmar.status, 201);
+    const omar = await regOmar.json();
+    assert.equal(omar.user.gender, 'male');
+    assert.equal(omar.user.currency, 'EGP');
+
+    const pairRes = await fetch(`${base}/api/pair/connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${omar.token}`,
+      },
+      body: JSON.stringify({ partnerCode: maya.user.pairCode }),
+    });
+    assert.equal(pairRes.status, 200);
+    const omarMe = await (
+      await fetch(`${base}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${omar.token}` },
+      })
+    ).json();
+    assert.equal(omarMe.user.canAccessCancerCare, false);
+
+    // 2. Maya enables General Health privately (shareGeneralHealthWithPartner = false) and logs a check-in
+    await fetch(`${base}/api/account/profile`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${maya.token}`,
+      },
+      body: JSON.stringify({
+        preferences: {
+          generalHealthEnabled: true,
+          shareGeneralHealthWithPartner: false,
+        },
+      }),
+    });
+
+    const mayaStateAfterPair = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${maya.token}` },
+      })
+    ).json();
+    const mayaSlot = mayaStateAfterPair.partner as 'Syasya' | 'Yousef';
+    const nextHealth = {
+      ...mayaStateAfterPair.snapshot.health,
+      generalHealthBySlot: {
+        ...mayaStateAfterPair.snapshot.health.generalHealthBySlot,
+        [mayaSlot]: {
+          ...mayaStateAfterPair.snapshot.health.generalHealthBySlot[mayaSlot],
+          checkIns: [
+            {
+              id: 'ci-1',
+              date: '2026-11-27',
+              mood: 'Calm',
+              energy: 4,
+              sleepHours: 7.5,
+              waterCups: 6,
+              symptoms: ['Headache'],
+              note: 'Private wellness note',
+              updatedAt: Date.now(),
+            },
+          ],
+        },
+      },
+    };
+    const saveHealthRes = await fetch(`${base}/api/couple/health`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${maya.token}`,
+      },
+      body: JSON.stringify({
+        health: nextHealth,
+        change: { hub: 'general', headline: 'Maya logged a check-in' },
+      }),
+    });
+    assert.equal(saveHealthRes.status, 200);
+
+    // Omar MUST NOT see Maya's private general health check-ins when unshared
+    const omarStatePrivate = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${omar.token}` },
+      })
+    ).json();
+    assert.equal(
+      omarStatePrivate.snapshot.health.generalHealthBySlot?.[mayaSlot]?.checkIns?.length ?? 0,
+      0
+    );
+
+    // Maya enables sharing -> Omar CAN now see Maya's general health check-in
+    await fetch(`${base}/api/account/profile`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${maya.token}`,
+      },
+      body: JSON.stringify({
+        preferences: {
+          generalHealthEnabled: true,
+          shareGeneralHealthWithPartner: true,
+        },
+      }),
+    });
+    const omarStateShared = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${omar.token}` },
+      })
+    ).json();
+    assert.equal(omarStateShared.snapshot.health.generalHealthBySlot[mayaSlot].checkIns.length, 1);
+    assert.equal(
+      omarStateShared.snapshot.health.generalHealthBySlot[mayaSlot].checkIns[0].note,
+      'Private wellness note'
+    );
+
+    // 3. Workspace sync (expenses with MYR currency) syncs from Maya -> Omar
+    const wsSyncRes = await fetch(`${base}/api/couple/workspace`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${maya.token}`,
+      },
+      body: JSON.stringify({
+        workspace: {
+          ...mayaInit.snapshot.workspace,
+          expenses: [
+            {
+              id: 'exp-myr-1',
+              title: 'Dinner',
+              amount: 100,
+              currency: 'MYR',
+              paidBy: mayaSlot,
+              split: 'equal',
+              date: '2026-11-27',
+              category: 'Food',
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(wsSyncRes.status, 200);
+    const omarWorkspaceState = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${omar.token}` },
+      })
+    ).json();
+    assert.equal(omarWorkspaceState.snapshot.workspace.expenses.length, 1);
+    assert.equal(omarWorkspaceState.snapshot.workspace.expenses[0].currency, 'MYR');
+
+    // 4. Authorized Cancer Care account (yousefesammalaysia@gmail.com) + paired partner CAN access Cancer Care
+    const regYousefMal = await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: 'Yousef',
+        email: 'yousefesammalaysia@gmail.com',
+        password: 'Password789!',
+        gender: 'male',
+        currency: 'MYR',
+      }),
+    });
+    assert.equal(regYousefMal.status, 201);
+    const yousefMal = await regYousefMal.json();
+    assert.equal(yousefMal.user.canAccessCancerCare, true);
+
+    const yousefState = await (
+      await fetch(`${base}/api/couple/state`, {
+        headers: { Authorization: `Bearer ${yousefMal.token}` },
+      })
+    ).json();
+    // Even authorized user starts with zero pre-filled Cancer Care data
+    assert.equal(yousefState.snapshot.health.cancerCare.supportFeed.length, 0);
+
+    const allowedCancer = await fetch(`${base}/api/couple/health`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${yousefMal.token}`,
+      },
+      body: JSON.stringify({
+        health: {
+          ...yousefState.snapshot.health,
+          cancerCare: {
+            ...yousefState.snapshot.health.cancerCare,
+            currentSignal: 'need-company',
+          },
+        },
+        change: { hub: 'cancer', headline: 'Yousef updated signal' },
+      }),
+    });
+    assert.equal(allowedCancer.status, 200);
+  });
 });

@@ -5,6 +5,7 @@ import {
   CheckCheck,
   ChevronDown,
   HeartHandshake,
+  Image as ImageIcon,
   Lock,
   LogOut,
   Search,
@@ -14,6 +15,7 @@ import {
 import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
+import { useWallpaper } from '../context/WallpaperContext';
 import { formatScratchpadTimestamp, getGreeting } from '../utils/spaceLogic';
 
 export function TopBar({ subtitle }: { subtitle?: string }) {
@@ -37,6 +39,7 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
   } = useSpace();
   const { user, pairStatus, reopenPairingScreen, logout } = useAuth();
   const { setTrayOpen } = useOverlayNotes();
+  const { activeWallpaper, setPickerOpen } = useWallpaper();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -84,6 +87,21 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
         >
           <Sparkles className="w-4 h-4" />
           <span className="hidden sm:inline">Think together</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="topbar-wallpaper-btn"
+          onClick={() => {
+            setMenuOpen(false);
+            setNotifOpen(false);
+            setPickerOpen(true);
+          }}
+          aria-label="Change background wallpaper"
+          title={`Wallpaper: ${activeWallpaper.name}`}
+          className="w-9 h-9 rounded-full flex items-center justify-center bg-black/25 hover:bg-black/38 border border-white/30 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
+        >
+          <ImageIcon className="w-4 h-4 sm:w-5 sm:h-5" />
         </button>
 
         <button
@@ -319,6 +337,23 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             >
               <span>🌙 Dark theme</span>
               {theme === 'dark' && <span className="text-xs font-extrabold" style={{ color: 'var(--acc)' }}>Active</span>}
+            </button>
+            <button
+              type="button"
+              data-testid="menu-wallpaper-btn"
+              onClick={() => {
+                setPickerOpen(true);
+                setMenuOpen(false);
+              }}
+              className="flex items-center justify-between gap-2 w-full px-3.5 py-2 rounded-xl text-left text-sm font-semibold hover:bg-[var(--soft)]"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <ImageIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
+                <span className="truncate">Background wallpaper</span>
+              </span>
+              <span className="text-[11px] font-bold truncate max-w-[85px]" style={{ color: 'var(--mut)' }}>
+                {activeWallpaper.name}
+              </span>
             </button>
 
             <div className="my-1.5 border-t" style={{ borderColor: 'var(--line)' }} />

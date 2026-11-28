@@ -1,3 +1,5 @@
+import { convertCurrencyAmount, formatSingleCurrency, normalizeCurrencyCode } from './currencyLogic';
+
 export type PartnerName = 'Syasya' | 'Yousef';
 export type Assignee = PartnerName | 'Both';
 export type TaskPriority = 'low' | 'medium' | 'high';
@@ -31,6 +33,7 @@ export interface SavingsGoal {
   title: string;
   targetAmount: number;
   savedAmount: number;
+  currency?: string;
   deadline?: string;
   notes?: string;
 }
@@ -39,6 +42,7 @@ export interface SharedExpense {
   id: string;
   title: string;
   amount: number;
+  currency?: string;
   paidBy: PartnerName;
   splitMode: '50-50' | 'syasya-full' | 'yousef-full';
   category: 'Groceries' | 'Date Night' | 'Bills' | 'Travel' | 'Home' | 'Other';
@@ -204,18 +208,33 @@ export interface MoneySummary {
   byCategory: Record<string, number>;
 }
 
-export function computeMoneySummary(goals: SavingsGoal[], expenses: SharedExpense[]): MoneySummary {
-  const totalSaved = goals.reduce((acc, g) => acc + Math.max(0, g.savedAmount), 0);
-  const totalGoalTarget = goals.reduce((acc, g) => acc + Math.max(0, g.targetAmount), 0);
+export function computeMoneySummary(
+  goals: SavingsGoal[],
+  expenses: SharedExpense[],
+  viewerCurrency = 'USD',
+  slotNames?: { Syasya: string; Yousef: string }
+): MoneySummary {
+  const targetCur = normalizeCurrencyCode(viewerCurrency);
+  const nameA = slotNames?.Syasya || 'Syasya';
+  const nameB = slotNames?.Yousef || 'Yousef';
+
+  const totalSaved = goals.reduce(
+    (acc, g) => acc + convertCurrencyAmount(Math.max(0, g.savedAmount), g.currency ?? 'USD', targetCur),
+    0
+  );
+  const totalGoalTarget = goals.reduce(
+    (acc, g) => acc + convertCurrencyAmount(Math.max(0, g.targetAmount), g.currency ?? 'USD', targetCur),
+    0
+  );
 
   let totalExpenses = 0;
   let syasyaPaid = 0;
   let yousefPaid = 0;
-  let netBalance = 0; // positive means Yousef owes Syasya
+  let netBalance = 0; // positive means Yousef-slot owes Syasya-slot
   const byCategory: Record<string, number> = {};
 
   for (const exp of expenses) {
-    const amt = Math.max(0, exp.amount);
+    const amt = convertCurrencyAmount(Math.max(0, exp.amount), exp.currency ?? 'USD', targetCur);
     totalExpenses += amt;
     byCategory[exp.category] = (byCategory[exp.category] ?? 0) + amt;
 
@@ -236,17 +255,17 @@ export function computeMoneySummary(goals: SavingsGoal[], expenses: SharedExpens
   const roundedNet = Math.round(netBalance * 100) / 100;
   let settlementText = 'All settled up';
   if (roundedNet > 0.01) {
-    settlementText = `Yousef owes Syasya $${roundedNet.toFixed(2)}`;
+    settlementText = `${nameB} owes ${nameA} ${formatSingleCurrency(roundedNet, targetCur)}`;
   } else if (roundedNet < -0.01) {
-    settlementText = `Syasya owes Yousef $${Math.abs(roundedNet).toFixed(2)}`;
+    settlementText = `${nameA} owes ${nameB} ${formatSingleCurrency(Math.abs(roundedNet), targetCur)}`;
   }
 
   return {
-    totalSaved,
-    totalGoalTarget,
-    totalExpenses,
-    syasyaPaid,
-    yousefPaid,
+    totalSaved: Math.round(totalSaved * 100) / 100,
+    totalGoalTarget: Math.round(totalGoalTarget * 100) / 100,
+    totalExpenses: Math.round(totalExpenses * 100) / 100,
+    syasyaPaid: Math.round(syasyaPaid * 100) / 100,
+    yousefPaid: Math.round(yousefPaid * 100) / 100,
     netBalance: roundedNet,
     settlementText,
     byCategory,

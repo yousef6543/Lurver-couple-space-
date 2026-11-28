@@ -17,7 +17,19 @@ import {
   type MusicCommand,
   type MusicSource,
 } from './src/utils/musicSyncLogic.ts';
-import { createSeedHealthState, type SharedHealthState } from './src/utils/healthCareLogic.ts';
+import {
+  createEmptyCancerCareState,
+  createEmptyHealthState,
+  createEmptyPeriodState,
+  type GeneralHealthPersonalData,
+  type PeriodCycleState,
+  type SharedHealthState,
+} from './src/utils/healthCareLogic.ts';
+import {
+  createEmptyWorkspacePayload,
+  type WorkspaceSyncPayload,
+} from './src/data/seedData.ts';
+import { normalizeCurrencyCode } from './src/utils/currencyLogic.ts';
 import {
   OVERLAY_NOTE_MAX_MEDIA_ITEMS,
   OVERLAY_NOTE_MAX_TEXT,
@@ -45,14 +57,20 @@ import {
 import { resolvePartnerFromAccount } from './src/utils/partnerIdentity.ts';
 import type { PartnerName } from './src/utils/spaceLogic.ts';
 import {
+  DEFAULT_HEALTH_PRIVACY,
   evaluatePairRequest,
   generatePairCode,
+  hasCancerCareAccess,
   normalizeEmail,
+  normalizeGender,
   normalizePairCode,
+  sanitizeHealthPrivacy,
   validateRegistrationInput,
+  type AccountHealthPrivacy,
   type PairStatusPayload,
   type PublicAccountProfile,
   type StoredPairRecord,
+  type UserGender,
 } from './src/utils/pairingLogic.ts';
 
 // -----------------------------------------------------------------------------
@@ -434,6 +452,9 @@ interface StoredAccountRecord {
   provider: 'password' | 'google';
   passwordSalt?: string;
   passwordHash?: string;
+  gender: UserGender;
+  currency: string;
+  preferences: AccountHealthPrivacy;
   createdAt: number;
 }
 
@@ -448,7 +469,8 @@ function createInitialCoupleSpaceState(): CoupleSpaceSyncSnapshot {
   return {
     version: 1,
     notes: [],
-    health: createSeedHealthState(new Date(now)),
+    health: createEmptyHealthState(new Date(now)),
+    workspace: createEmptyWorkspacePayload(),
     notifications: [],
     updatedAt: now,
   };
@@ -475,7 +497,12 @@ function generateUniquePairCode(): string {
   return `P${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`.slice(0, 9);
 }
 
+function getPartnerForAccount(account: StoredAccountRecord): StoredAccountRecord | null {
+  return account.pairedWithUid ? accountsByUid.get(account.pairedWithUid) || null : null;
+}
+
 function toPublicAccount(account: StoredAccountRecord): PublicAccountProfile {
+  const partnerAccount = getPartnerForAccount(account);
   return {
     uid: account.uid,
     email: account.email,
@@ -487,13 +514,16 @@ function toPublicAccount(account: StoredAccountRecord): PublicAccountProfile {
     partnerSlot: account.partnerSlot,
     provider: account.provider,
     createdAt: account.createdAt,
+    gender: normalizeGender(account.gender),
+    currency: normalizeCurrencyCode(account.currency),
+    preferences: sanitizeHealthPrivacy(account.preferences),
+    canAccessCancerCare: hasCancerCareAccess(account.email, partnerAccount?.email),
   };
 }
 
 function buildPairStatus(account: StoredAccountRecord): PairStatusPayload {
   const pairRecord = account.pairId ? pairsById.get(account.pairId) || null : null;
-  const partnerAccount =
-    account.pairedWithUid ? accountsByUid.get(account.pairedWithUid) || null : null;
+  const partnerAccount = getPartnerForAccount(account);
   return {
     paired: Boolean(account.pairId && partnerAccount),
     pairId: partnerAccount ? account.pairId : null,
@@ -506,9 +536,82 @@ function buildPairStatus(account: StoredAccountRecord): PairStatusPayload {
           displayName: partnerAccount.displayName,
           photoURL: partnerAccount.photoURL,
           partnerSlot: partnerAccount.partnerSlot,
+          gender: normalizeGender(partnerAccount.gender),
+          currency: normalizeCurrencyCode(partnerAccount.currency),
+          preferences: sanitizeHealthPrivacy(partnerAccount.preferences),
         }
       : null,
     pairedAt: pairRecord?.pairedAt ?? null,
+  };
+}
+
+/**
+ * Server-side privacy & exclusive access enforcement:
+ *  - Cancer Care is stripped completely unless viewer or paired partner is an authorized email.
+ *  - Partner's Period data & period notifications are stripped unless partner enabled sharing.
+ *  - Partner's General Health data & notifications are stripped unless partner enabled sharing.
+ */
+function sanitizeCoupleSnapshotForViewer(
+  space: CoupleSpaceSyncSnapshot,
+  viewer: StoredAccountRecord
+): CoupleSpaceSyncSnapshot {
+  const partner = getPartnerForAccount(viewer);
+  const viewerSlot = viewer.partnerSlot;
+  const partnerSlot: PartnerName = partner?.partnerSlot ?? (viewerSlot === 'Syasya' ? 'Yousef' : 'Syasya');
+  const canCancer = hasCancerCareAccess(viewer.email, partner?.email);
+
+  const partnerPrefs = sanitizeHealthPrivacy(partner?.preferences);
+  const partnerSharesPeriod = Boolean(
+    partner && partnerPrefs.periodTrackingEnabled && partnerPrefs.sharePeriodWithPartner
+  );
+  const partnerSharesGeneral = Boolean(
+    partner && partnerPrefs.generalHealthEnabled && partnerPrefs.shareGeneralHealthWithPartner
+  );
+
+  const rawPeriodBySlot = space.health.periodBySlot || {};
+  const filteredPeriodBySlot: Partial<Record<PartnerName, PeriodCycleState>> = {};
+  if (rawPeriodBySlot[viewerSlot]) {
+    filteredPeriodBySlot[viewerSlot] = rawPeriodBySlot[viewerSlot];
+  }
+  if (partnerSharesPeriod && rawPeriodBySlot[partnerSlot]) {
+    filteredPeriodBySlot[partnerSlot] = rawPeriodBySlot[partnerSlot];
+  }
+
+  const rawGeneralBySlot = space.health.generalHealthBySlot || {};
+  const filteredGeneralBySlot: Partial<Record<PartnerName, GeneralHealthPersonalData>> = {};
+  if (rawGeneralBySlot[viewerSlot]) {
+    filteredGeneralBySlot[viewerSlot] = rawGeneralBySlot[viewerSlot];
+  }
+  if (partnerSharesGeneral && rawGeneralBySlot[partnerSlot]) {
+    filteredGeneralBySlot[partnerSlot] = rawGeneralBySlot[partnerSlot];
+  }
+
+  let visiblePeriod: PeriodCycleState = createEmptyPeriodState();
+  if (filteredPeriodBySlot[viewerSlot]) {
+    visiblePeriod = filteredPeriodBySlot[viewerSlot]!;
+  } else if (partnerSharesPeriod && filteredPeriodBySlot[partnerSlot]) {
+    visiblePeriod = filteredPeriodBySlot[partnerSlot]!;
+  }
+
+  const sanitizedHealth: SharedHealthState = {
+    period: visiblePeriod,
+    periodBySlot: filteredPeriodBySlot,
+    generalHealthBySlot: filteredGeneralBySlot,
+    cancerCare: canCancer ? space.health.cancerCare : createEmptyCancerCareState(),
+  };
+
+  const sanitizedNotifications = (space.notifications || []).filter((n) => {
+    if (n.hub === 'cancer' && !canCancer) return false;
+    if (n.hub === 'period' && n.actor !== viewerSlot && !partnerSharesPeriod) return false;
+    if (n.hub === 'general' && n.actor !== viewerSlot && !partnerSharesGeneral) return false;
+    return true;
+  });
+
+  return {
+    ...space,
+    health: sanitizedHealth,
+    workspace: space.workspace ?? createEmptyWorkspacePayload(),
+    notifications: sanitizedNotifications,
   };
 }
 
@@ -548,6 +651,9 @@ function ensureAccountForVerifiedUser(verified: VerifiedUser): StoredAccountReco
     pairId: null,
     partnerSlot,
     provider: 'google',
+    gender: 'other',
+    currency: 'USD',
+    preferences: { ...DEFAULT_HEALTH_PRIVACY },
     createdAt: Date.now(),
   };
   accountsByUid.set(created.uid, created);
@@ -561,13 +667,30 @@ function loadPersistedCoupleDataFromDisk() {
   if (!SHOULD_PERSIST_ROOMS) return;
   try {
     if (fs.existsSync(ACCOUNTS_PERSIST_FILE)) {
-      const rawAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_PERSIST_FILE, 'utf8')) as StoredAccountRecord[];
+      const rawAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_PERSIST_FILE, 'utf8')) as Partial<StoredAccountRecord>[];
       if (Array.isArray(rawAccounts)) {
         for (const acc of rawAccounts) {
           if (!acc?.uid || !acc?.email || !acc?.pairCode) continue;
-          accountsByUid.set(acc.uid, acc);
-          uidByEmail.set(normalizeEmail(acc.email), acc.uid);
-          uidByPairCode.set(normalizePairCode(acc.pairCode), acc.uid);
+          const hydrated: StoredAccountRecord = {
+            uid: acc.uid,
+            email: normalizeEmail(acc.email),
+            displayName: acc.displayName || acc.email.split('@')[0] || 'Member',
+            photoURL: acc.photoURL ?? null,
+            pairCode: normalizePairCode(acc.pairCode),
+            pairedWithUid: acc.pairedWithUid ?? null,
+            pairId: acc.pairId ?? null,
+            partnerSlot: acc.partnerSlot === 'Yousef' ? 'Yousef' : 'Syasya',
+            provider: acc.provider === 'google' ? 'google' : 'password',
+            passwordSalt: acc.passwordSalt,
+            passwordHash: acc.passwordHash,
+            gender: normalizeGender(acc.gender),
+            currency: normalizeCurrencyCode(acc.currency),
+            preferences: sanitizeHealthPrivacy(acc.preferences),
+            createdAt: typeof acc.createdAt === 'number' ? acc.createdAt : Date.now(),
+          };
+          accountsByUid.set(hydrated.uid, hydrated);
+          uidByEmail.set(hydrated.email, hydrated.uid);
+          uidByPairCode.set(hydrated.pairCode, hydrated.uid);
         }
       }
     }
@@ -591,6 +714,10 @@ function loadPersistedCoupleDataFromDisk() {
             version: typeof snap.version === 'number' && snap.version >= 1 ? snap.version : 1,
             notes: Array.isArray(snap.notes) ? snap.notes : [],
             health: snap.health && typeof snap.health === 'object' ? snap.health : seed.health,
+            workspace:
+              snap.workspace && typeof snap.workspace === 'object'
+                ? { ...createEmptyWorkspacePayload(), ...snap.workspace }
+                : seed.workspace,
             notifications: Array.isArray(snap.notifications)
               ? snap.notifications.slice(0, MAX_COUPLE_NOTIFICATIONS)
               : [],
@@ -657,11 +784,44 @@ function broadcastCoupleEvent(spaceKey: string, payloadObj: Record<string, unkno
   }
 }
 
+function broadcastSanitizedHealthToSpace(
+  spaceKey: string,
+  nextSpace: CoupleSpaceSyncSnapshot,
+  notif: CoupleNotification | null
+) {
+  const now = Date.now();
+  for (const client of coupleSockets) {
+    if (client.spaceKey !== spaceKey || client.ws.readyState !== WebSocket.OPEN) continue;
+    const viewer = accountsByUid.get(client.uid);
+    if (!viewer) continue;
+    const sanitized = sanitizeCoupleSnapshotForViewer(nextSpace, viewer);
+    client.ws.send(
+      JSON.stringify({
+        type: 'COUPLE_HEALTH_SYNC',
+        health: sanitized.health,
+        version: sanitized.version,
+        serverNow: now,
+      })
+    );
+    if (notif && sanitized.notifications.some((n) => n.id === notif.id)) {
+      client.ws.send(
+        JSON.stringify({
+          type: 'COUPLE_NOTIFICATION',
+          notification: notif,
+          notifications: sanitized.notifications,
+          version: sanitized.version,
+          serverNow: now,
+        })
+      );
+    }
+  }
+}
+
 function broadcastPairUpdateToUid(uid: string) {
   const acc = accountsByUid.get(uid);
   if (!acc) return;
   const nextSpaceKey = getSpaceKeyForAccount(acc);
-  const snapshot = getOrCreateCoupleSpace(nextSpaceKey);
+  const snapshot = sanitizeCoupleSnapshotForViewer(getOrCreateCoupleSpace(nextSpaceKey), acc);
   const pairStatus = buildPairStatus(acc);
   const publicUser = toPublicAccount(acc);
   const now = Date.now();
@@ -901,8 +1061,9 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
 
 export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser> = verifyAuthToken) {
   const app = express();
-  // Allow larger payloads strictly for floating note photo/voice/audio endpoints
+  // Allow larger payloads strictly for floating note photo/voice/audio and shared memories workspace endpoints
   app.use('/api/couple/notes', express.json({ limit: '20mb' }));
+  app.use('/api/couple/workspace', express.json({ limit: '10mb' }));
   app.use(express.json({ limit: '256kb' }));
 
   // Health & Clock Sync
@@ -944,6 +1105,8 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       displayName?: string;
       email?: string;
       password?: string;
+      gender?: string;
+      currency?: string;
     };
     const check = validateRegistrationInput({
       displayName: String(body.displayName || ''),
@@ -980,6 +1143,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       provider: 'password',
       passwordSalt: salt,
       passwordHash: hash,
+      gender: normalizeGender(body.gender),
+      currency: normalizeCurrencyCode(body.currency),
+      preferences: { ...DEFAULT_HEALTH_PRIVACY },
       createdAt: Date.now(),
     };
 
@@ -1029,6 +1195,77 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
   app.get('/api/auth/me', async (req: Request, res: Response) => {
     const account = await authenticateCoupleAccount(req, res, tokenVerifier);
     if (!account) return;
+    res.json({
+      user: toPublicAccount(account),
+      pairStatus: buildPairStatus(account),
+    });
+  });
+
+  app.patch('/api/account/profile', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+
+    const body = (req.body || {}) as {
+      displayName?: string;
+      gender?: string;
+      currency?: string;
+      preferences?: Partial<AccountHealthPrivacy>;
+    };
+
+    if (typeof body.displayName === 'string') {
+      const cleaned = body.displayName.trim().replace(/\s+/g, ' ').slice(0, 40);
+      if (cleaned.length < 2) {
+        res.status(400).json({ error: 'Display name must be between 2 and 40 characters.' });
+        return;
+      }
+      account.displayName = cleaned;
+    }
+
+    if (typeof body.gender === 'string') {
+      account.gender = normalizeGender(body.gender);
+    }
+
+    if (typeof body.currency === 'string') {
+      account.currency = normalizeCurrencyCode(body.currency);
+    }
+
+    if (body.preferences && typeof body.preferences === 'object') {
+      const nextPrefs: AccountHealthPrivacy = {
+        ...sanitizeHealthPrivacy(account.preferences),
+      };
+      if (typeof body.preferences.periodTrackingEnabled === 'boolean') {
+        nextPrefs.periodTrackingEnabled = body.preferences.periodTrackingEnabled;
+        if (!nextPrefs.periodTrackingEnabled) {
+          nextPrefs.sharePeriodWithPartner = false;
+        }
+      }
+      if (typeof body.preferences.sharePeriodWithPartner === 'boolean') {
+        nextPrefs.sharePeriodWithPartner = body.preferences.sharePeriodWithPartner;
+        if (nextPrefs.sharePeriodWithPartner) {
+          nextPrefs.periodTrackingEnabled = true;
+        }
+      }
+      if (typeof body.preferences.generalHealthEnabled === 'boolean') {
+        nextPrefs.generalHealthEnabled = body.preferences.generalHealthEnabled;
+        if (!nextPrefs.generalHealthEnabled) {
+          nextPrefs.shareGeneralHealthWithPartner = false;
+        }
+      }
+      if (typeof body.preferences.shareGeneralHealthWithPartner === 'boolean') {
+        nextPrefs.shareGeneralHealthWithPartner = body.preferences.shareGeneralHealthWithPartner;
+        if (nextPrefs.shareGeneralHealthWithPartner) {
+          nextPrefs.generalHealthEnabled = true;
+        }
+      }
+      account.preferences = nextPrefs;
+    }
+
+    schedulePersistCoupleDataToDisk();
+    broadcastPairUpdateToUid(account.uid);
+    if (account.pairedWithUid) {
+      broadcastPairUpdateToUid(account.pairedWithUid);
+    }
+
     res.json({
       user: toPublicAccount(account),
       pairStatus: buildPairStatus(account),
@@ -1100,10 +1337,11 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       pairedAt: evaluation.pairedAt,
     });
 
-    // Create or merge shared pair space from any solo notes the two users already wrote
+    // Create or merge shared pair space from any solo data the two users already created
     const pairSpace = getOrCreateCoupleSpace(evaluation.pairId);
     const soloCaller = coupleSpacesByKey.get(prevCallerSpaceKey);
     const soloTarget = coupleSpacesByKey.get(prevTargetSpaceKey);
+
     const mergedNotesMap = new Map<string, OverlayNote>();
     for (const n of pairSpace.notes) mergedNotesMap.set(n.id, n);
     for (const n of soloCaller?.notes || []) {
@@ -1118,10 +1356,81 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
         author: n.authorUid === target!.uid ? targetSlot : n.author,
       });
     }
+
+    const dedupeById = <T extends { id: string }>(...lists: Array<T[] | undefined>): T[] => {
+      const map = new Map<string, T>();
+      for (const list of lists) {
+        for (const item of list || []) {
+          map.set(item.id, item);
+        }
+      }
+      return Array.from(map.values());
+    };
+
+    const baseWs = pairSpace.workspace ?? createEmptyWorkspacePayload();
+    const callerWs = soloCaller?.workspace;
+    const targetWs = soloTarget?.workspace;
+    const mergedWorkspace: WorkspaceSyncPayload = {
+      anniversaryDate: baseWs.anniversaryDate || callerWs?.anniversaryDate || targetWs?.anniversaryDate || '',
+      tasks: dedupeById(baseWs.tasks, callerWs?.tasks, targetWs?.tasks),
+      events: dedupeById(baseWs.events, callerWs?.events, targetWs?.events),
+      goals: dedupeById(baseWs.goals, callerWs?.goals, targetWs?.goals),
+      expenses: dedupeById(baseWs.expenses, callerWs?.expenses, targetWs?.expenses),
+      studySessions: dedupeById(baseWs.studySessions, callerWs?.studySessions, targetWs?.studySessions),
+      memories: dedupeById(baseWs.memories, callerWs?.memories, targetWs?.memories),
+      activities: dedupeById(baseWs.activities, callerWs?.activities, targetWs?.activities).slice(0, 20),
+      chat: {
+        us: dedupeById(baseWs.chat.us, callerWs?.chat?.us, targetWs?.chat?.us),
+        sv: dedupeById(baseWs.chat.sv, callerWs?.chat?.sv, targetWs?.chat?.sv),
+        streakCount: Math.max(baseWs.chat.streakCount || 0, callerWs?.chat?.streakCount || 0, targetWs?.chat?.streakCount || 0),
+        lastMomentDay: baseWs.chat.lastMomentDay || callerWs?.chat?.lastMomentDay || targetWs?.chat?.lastMomentDay || '',
+      },
+      scratchpad:
+        baseWs.scratchpad.content
+          ? baseWs.scratchpad
+          : callerWs?.scratchpad?.content
+            ? callerWs.scratchpad
+            : targetWs?.scratchpad ?? baseWs.scratchpad,
+    };
+
+    const mergedPeriodBySlot: Partial<Record<PartnerName, PeriodCycleState>> = {
+      ...(pairSpace.health.periodBySlot || {}),
+    };
+    const callerSoloPeriod =
+      soloCaller?.health?.periodBySlot?.[caller.partnerSlot] ||
+      soloCaller?.health?.periodBySlot?.Syasya ||
+      soloCaller?.health?.periodBySlot?.Yousef;
+    if (callerSoloPeriod) mergedPeriodBySlot[callerSlot] = callerSoloPeriod;
+    const targetSoloPeriod =
+      soloTarget?.health?.periodBySlot?.[target!.partnerSlot] ||
+      soloTarget?.health?.periodBySlot?.Syasya ||
+      soloTarget?.health?.periodBySlot?.Yousef;
+    if (targetSoloPeriod) mergedPeriodBySlot[targetSlot] = targetSoloPeriod;
+
+    const mergedGeneralBySlot: Partial<Record<PartnerName, GeneralHealthPersonalData>> = {
+      ...(pairSpace.health.generalHealthBySlot || {}),
+    };
+    const callerSoloGeneral =
+      soloCaller?.health?.generalHealthBySlot?.[caller.partnerSlot] ||
+      soloCaller?.health?.generalHealthBySlot?.Syasya ||
+      soloCaller?.health?.generalHealthBySlot?.Yousef;
+    if (callerSoloGeneral) mergedGeneralBySlot[callerSlot] = callerSoloGeneral;
+    const targetSoloGeneral =
+      soloTarget?.health?.generalHealthBySlot?.[target!.partnerSlot] ||
+      soloTarget?.health?.generalHealthBySlot?.Syasya ||
+      soloTarget?.health?.generalHealthBySlot?.Yousef;
+    if (targetSoloGeneral) mergedGeneralBySlot[targetSlot] = targetSoloGeneral;
+
     coupleSpacesByKey.set(evaluation.pairId, {
       ...pairSpace,
       version: pairSpace.version + 1,
       notes: Array.from(mergedNotesMap.values()).slice(-40),
+      workspace: mergedWorkspace,
+      health: {
+        ...pairSpace.health,
+        periodBySlot: mergedPeriodBySlot,
+        generalHealthBySlot: mergedGeneralBySlot,
+      },
       updatedAt: Date.now(),
     });
 
@@ -1912,8 +2221,8 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       });
 
       const systemInstruction = [
-        'You are the calm, thoughtful shared-life planner inside Syasya × Yousef’s private space.',
-        'Reason deeply about their schedules, budget, savings goals, long-distance rhythm (Egypt ↔ Malaysia), study focus, and date ideas.',
+        'You are the calm, thoughtful shared-life planner inside a couple’s private shared space.',
+        'Reason deeply about their schedules, budget, savings goals, long-distance rhythm, study focus, and date ideas.',
         'Keep your answer warm, structured, concise (under 280 words), and practical.',
         'Return valid JSON matching this shape: { "summary": string, "planSteps": string[], "suggestedTasks": Array<{ "title": string, "assignee": "Syasya" | "Yousef" | "Both", "dueTime": string }>, "suggestedEvent": { "title": string, "time": string, "category": "date" | "bill" | "study" | "plan" } | null }.',
       ].join(' ');
@@ -1921,7 +2230,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       const prompt = [
         `Active section: ${contextSection}`,
         spaceSummary ? `Current shared space snapshot:\n${spaceSummary}` : '',
-        `Question from Syasya & Yousef:\n${query}`,
+        `Question from the couple:\n${query}`,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -1974,13 +2283,75 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     const spaceKey = getSpaceKeyForAccount(account);
     const space = getOrCreateCoupleSpace(spaceKey);
     res.json({
-      snapshot: space,
+      snapshot: sanitizeCoupleSnapshotForViewer(space, account),
       partner: account.partnerSlot,
       lockedByAccount: true,
       user: toPublicAccount(account),
       pairStatus: buildPairStatus(account),
       serverNow: Date.now(),
     });
+  });
+
+  // Per-account / per-pair Workspace Sync (Tasks, Calendar, Money, Memories, Study, Chat, Scratchpad)
+  app.put('/api/couple/workspace', async (req, res) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const spaceKey = getSpaceKeyForAccount(account);
+    const currentSpace = getOrCreateCoupleSpace(spaceKey);
+
+    const body = (req.body || {}) as { workspace?: Partial<WorkspaceSyncPayload> };
+    if (!body.workspace || typeof body.workspace !== 'object') {
+      res.status(400).json({ error: 'Valid workspace payload is required.' });
+      return;
+    }
+
+    const base = createEmptyWorkspacePayload();
+    const raw = body.workspace;
+    const sanitizedWorkspace: WorkspaceSyncPayload = {
+      anniversaryDate: typeof raw.anniversaryDate === 'string' ? raw.anniversaryDate.slice(0, 20) : '',
+      tasks: Array.isArray(raw.tasks) ? raw.tasks.slice(0, 300) : base.tasks,
+      events: Array.isArray(raw.events) ? raw.events.slice(0, 300) : base.events,
+      goals: Array.isArray(raw.goals) ? raw.goals.slice(0, 100) : base.goals,
+      expenses: Array.isArray(raw.expenses) ? raw.expenses.slice(0, 500) : base.expenses,
+      studySessions: Array.isArray(raw.studySessions) ? raw.studySessions.slice(0, 300) : base.studySessions,
+      memories: Array.isArray(raw.memories) ? raw.memories.slice(0, 150) : base.memories,
+      activities: Array.isArray(raw.activities) ? raw.activities.slice(0, 30) : base.activities,
+      chat:
+        raw.chat && typeof raw.chat === 'object'
+          ? {
+              us: Array.isArray(raw.chat.us) ? raw.chat.us.slice(-300) : [],
+              sv: Array.isArray(raw.chat.sv) ? raw.chat.sv.slice(-300) : [],
+              streakCount: typeof raw.chat.streakCount === 'number' ? Math.max(0, raw.chat.streakCount) : 0,
+              lastMomentDay: typeof raw.chat.lastMomentDay === 'string' ? raw.chat.lastMomentDay.slice(0, 20) : '',
+            }
+          : base.chat,
+      scratchpad:
+        raw.scratchpad && typeof raw.scratchpad.content === 'string'
+          ? {
+              content: raw.scratchpad.content.slice(0, 500),
+              updatedBy: raw.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
+              updatedAt: typeof raw.scratchpad.updatedAt === 'number' ? raw.scratchpad.updatedAt : Date.now(),
+            }
+          : base.scratchpad,
+    };
+
+    const now = Date.now();
+    const nextSpace: CoupleSpaceSyncSnapshot = {
+      ...currentSpace,
+      version: currentSpace.version + 1,
+      workspace: sanitizedWorkspace,
+      updatedAt: now,
+    };
+    coupleSpacesByKey.set(spaceKey, nextSpace);
+    schedulePersistCoupleDataToDisk();
+
+    broadcastCoupleEvent(spaceKey, {
+      type: 'COUPLE_WORKSPACE_SYNC',
+      workspace: sanitizedWorkspace,
+      version: nextSpace.version,
+    });
+
+    res.json({ workspace: sanitizedWorkspace, version: nextSpace.version });
   });
 
   app.post('/api/couple/notes', async (req, res) => {
@@ -2216,11 +2587,14 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     res.json({ ok: true, notes: nextSpace.notes, version: nextSpace.version });
   });
 
-  // Health & Care Live Sync + Partner Notifications for ANY change
+  // Health & Care Live Sync + Server-Enforced Privacy & Exclusive Cancer Care Authorization
   app.put('/api/couple/health', async (req, res) => {
     const account = await authenticateCoupleAccount(req, res, tokenVerifier);
     if (!account) return;
     const partner = account.partnerSlot;
+    const peerSlot: PartnerName = partner === 'Syasya' ? 'Yousef' : 'Syasya';
+    const partnerAccount = getPartnerForAccount(account);
+    const canCancer = hasCancerCareAccess(account.email, partnerAccount?.email);
     const spaceKey = getSpaceKeyForAccount(account);
     const currentSpace = getOrCreateCoupleSpace(spaceKey);
 
@@ -2233,14 +2607,26 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       return;
     }
 
+    const hub: HealthHubTarget =
+      body.change?.hub === 'cancer'
+        ? 'cancer'
+        : body.change?.hub === 'general'
+          ? 'general'
+          : 'period';
+
+    if (hub === 'cancer' && !canCancer) {
+      res.status(403).json({ error: 'Cancer Care is not available for this account.' });
+      return;
+    }
+
     const now = Date.now();
-    const emoji = partner === 'Syasya' ? '🍓' : '🌵';
     const actorLabel = account.displayName || partner;
-    const hub: HealthHubTarget = body.change?.hub === 'cancer' ? 'cancer' : 'period';
     const fallbackHeadline =
       hub === 'cancer'
-        ? `${emoji} ${actorLabel} updated Cancer Care & Support`
-        : `${emoji} ${actorLabel} updated Period & Cycle`;
+        ? `${actorLabel} updated Cancer Care & Support`
+        : hub === 'general'
+          ? `${actorLabel} updated Health & Wellness`
+          : `${actorLabel} updated Period & Cycle`;
     const headline =
       typeof body.change?.headline === 'string' && body.change.headline.trim()
         ? body.change.headline.trim()
@@ -2250,41 +2636,98 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
         ? body.change.detail.trim()
         : 'Open Health & Care to view the latest update';
 
-    const notif = createCoupleNotification({
-      category: 'health',
-      hub,
-      actor: partner,
-      headline,
-      detail,
-      now,
-    });
+    // Preserve partner's private records and only update authorized slots
+    const existingPeriodBySlot: Partial<Record<PartnerName, PeriodCycleState>> = {
+      ...(currentSpace.health.periodBySlot || {}),
+    };
+    const existingGeneralBySlot: Partial<Record<PartnerName, GeneralHealthPersonalData>> = {
+      ...(currentSpace.health.generalHealthBySlot || {}),
+    };
+
+    if (hub === 'period') {
+      const incomingOwnPeriod = body.health.periodBySlot?.[partner] ?? body.health.period;
+      if (incomingOwnPeriod && account.preferences.periodTrackingEnabled) {
+        existingPeriodBySlot[partner] = incomingOwnPeriod;
+      }
+      // Allow partner support note update ONLY when partner explicitly shares period
+      const partnerPrefs = sanitizeHealthPrivacy(partnerAccount?.preferences);
+      const partnerSharesPeriod = Boolean(
+        partnerAccount && partnerPrefs.periodTrackingEnabled && partnerPrefs.sharePeriodWithPartner
+      );
+      const incomingPeerPeriod = body.health.periodBySlot?.[peerSlot];
+      if (partnerSharesPeriod && incomingPeerPeriod && existingPeriodBySlot[peerSlot]) {
+        existingPeriodBySlot[peerSlot] = {
+          ...existingPeriodBySlot[peerSlot]!,
+          partnerSupportNote: incomingPeerPeriod.partnerSupportNote,
+          partnerSupportUpdatedAt: incomingPeerPeriod.partnerSupportUpdatedAt,
+        };
+      } else if (!account.preferences.periodTrackingEnabled && !partnerSharesPeriod && incomingOwnPeriod) {
+        // Store under caller's own slot if caller sends a period update directly
+        existingPeriodBySlot[partner] = incomingOwnPeriod;
+      }
+    }
+
+    if (hub === 'general') {
+      const incomingOwnGeneral = body.health.generalHealthBySlot?.[partner];
+      if (incomingOwnGeneral) {
+        existingGeneralBySlot[partner] = incomingOwnGeneral;
+      }
+      const partnerPrefs = sanitizeHealthPrivacy(partnerAccount?.preferences);
+      const partnerSharesGeneral = Boolean(
+        partnerAccount && partnerPrefs.generalHealthEnabled && partnerPrefs.shareGeneralHealthWithPartner
+      );
+      const incomingPeerGeneral = body.health.generalHealthBySlot?.[peerSlot];
+      if (partnerSharesGeneral && incomingPeerGeneral && existingGeneralBySlot[peerSlot]) {
+        existingGeneralBySlot[peerSlot] = {
+          ...existingGeneralBySlot[peerSlot]!,
+          partnerSupportNote: incomingPeerGeneral.partnerSupportNote,
+        };
+      }
+    }
+
+    const mergedHealth: SharedHealthState = {
+      period: existingPeriodBySlot[partner] ?? currentSpace.health.period,
+      periodBySlot: existingPeriodBySlot,
+      generalHealthBySlot: existingGeneralBySlot,
+      cancerCare: hub === 'cancer' && canCancer ? body.health.cancerCare : currentSpace.health.cancerCare,
+    };
+
+    const callerPrefs = sanitizeHealthPrivacy(account.preferences);
+    const shouldNotifyPartner =
+      hub === 'cancer' ||
+      (hub === 'period' && (callerPrefs.sharePeriodWithPartner || Boolean(partnerAccount?.preferences?.sharePeriodWithPartner))) ||
+      (hub === 'general' && (callerPrefs.shareGeneralHealthWithPartner || Boolean(partnerAccount?.preferences?.shareGeneralHealthWithPartner)));
+
+    const notif = shouldNotifyPartner
+      ? createCoupleNotification({
+          category: 'health',
+          hub,
+          actor: partner,
+          headline,
+          detail,
+          now,
+        })
+      : null;
 
     const nextSpace: CoupleSpaceSyncSnapshot = {
       ...currentSpace,
       version: currentSpace.version + 1,
-      health: body.health,
-      notifications: [notif, ...currentSpace.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS),
+      health: mergedHealth,
+      notifications: notif
+        ? [notif, ...currentSpace.notifications].slice(0, MAX_COUPLE_NOTIFICATIONS)
+        : currentSpace.notifications,
       updatedAt: now,
     };
     coupleSpacesByKey.set(spaceKey, nextSpace);
     schedulePersistCoupleDataToDisk();
 
-    broadcastCoupleEvent(spaceKey, {
-      type: 'COUPLE_HEALTH_SYNC',
-      health: nextSpace.health,
-      version: nextSpace.version,
-    });
-    broadcastCoupleEvent(spaceKey, {
-      type: 'COUPLE_NOTIFICATION',
-      notification: notif,
-      notifications: nextSpace.notifications,
-      version: nextSpace.version,
-    });
+    broadcastSanitizedHealthToSpace(spaceKey, nextSpace, notif);
 
+    const sanitizedForCaller = sanitizeCoupleSnapshotForViewer(nextSpace, account);
     res.json({
-      health: nextSpace.health,
+      health: sanitizedForCaller.health,
       notification: notif,
-      notifications: nextSpace.notifications,
+      notifications: sanitizedForCaller.notifications,
       version: nextSpace.version,
     });
   });
@@ -2602,7 +3045,7 @@ export function attachCoupleWebSocketServer(
     }
 
     const spaceKey = getSpaceKeyForAccount(account);
-    const snapshot = getOrCreateCoupleSpace(spaceKey);
+    const snapshot = sanitizeCoupleSnapshotForViewer(getOrCreateCoupleSpace(spaceKey), account);
     const client: CoupleSocketClient = {
       ws,
       uid: account.uid,

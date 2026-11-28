@@ -1,9 +1,10 @@
 import type { PartnerName } from './spaceLogic';
 import type { SharedHealthState } from './healthCareLogic';
 import type { OverlayNote } from './overlayNotesLogic';
+import type { WorkspaceSyncPayload } from '../data/seedData';
 
 export type CoupleNotificationCategory = 'health' | 'note';
-export type HealthHubTarget = 'period' | 'cancer';
+export type HealthHubTarget = 'period' | 'general' | 'cancer';
 
 export interface CoupleNotification {
   id: string;
@@ -20,6 +21,7 @@ export interface CoupleSpaceSyncSnapshot {
   version: number;
   notes: OverlayNote[];
   health: SharedHealthState;
+  workspace?: WorkspaceSyncPayload;
   notifications: CoupleNotification[];
   updatedAt: number;
 }

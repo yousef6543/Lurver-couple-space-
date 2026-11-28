@@ -100,8 +100,10 @@ function RichText({ text }: { text: string }) {
 }
 
 export function ChatView() {
-  const { peerPartner, state, updateChat, showToast } = useSpace();
+  const { isPaired, pairedPartnerName, state, updateChat, showToast } = useSpace();
   const chat = state.chat;
+  const partnerLabel = isPaired ? pairedPartnerName : 'Partner';
+  const partnerInitial = partnerLabel.slice(0, 1).toUpperCase() || 'P';
 
   const [curThread, setCurThread] = useState<'us' | 'sv'>('us');
   const [vanishMode, setVanishMode] = useState(false);
@@ -455,16 +457,20 @@ export function ChatView() {
 
   return (
     <section
-      className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4 h-[calc(100vh-190px)] lg:h-[calc(100vh-112px)] min-h-[460px]"
+      data-testid="chat-workspace"
+      className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[300px_1fr] gap-3 lg:gap-4"
       onClick={() => {
         setOpenMenu(null);
         setContextMsg(null);
       }}
     >
-      {/* Thread List (Desktop Sidebar + Compact Mobile Switcher) */}
-      <div className="surface-card p-3.5 sm:p-4 flex flex-col gap-3 lg:h-full">
+      {/* Thread List (Desktop Sidebar + Compact Mobile/Tablet Switcher) */}
+      <div
+        data-testid="chat-threads-panel"
+        className="surface-card shrink-0 p-3 sm:p-3.5 lg:p-4 flex flex-col gap-2.5 lg:gap-3 lg:h-full lg:overflow-y-auto"
+      >
         <div className="flex items-center justify-between px-1">
-          <h2 className="text-xl font-extrabold">Chats</h2>
+          <h2 className="text-lg sm:text-xl font-extrabold">Chats</h2>
           <button
             type="button"
             onClick={() => {
@@ -478,10 +484,10 @@ export function ChatView() {
           </button>
         </div>
 
-        <div className="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-visible">
+        <div className="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-visible pb-0.5 lg:pb-0">
           {(
             [
-              ['us', peerPartner, peerPartner[0], lastUs],
+              ['us', partnerLabel, partnerInitial, lastUs],
               ['sv', 'Saved messages', '🔖', lastSv],
             ] as const
           ).map(([key, name, avatar, last]) => (
@@ -496,11 +502,11 @@ export function ChatView() {
                   setReplyingId(null);
                 }
               }}
-              className="flex items-center gap-3 p-2.5 rounded-2xl text-left min-w-[200px] lg:min-w-0 lg:w-full transition-colors"
+              className="flex items-center gap-2.5 sm:gap-3 p-2 sm:p-2.5 rounded-2xl text-left min-w-[185px] lg:min-w-0 lg:w-full transition-colors shrink-0 lg:shrink"
               style={{ background: curThread === key ? 'var(--soft)' : 'transparent' }}
             >
               <span
-                className="w-11 h-11 rounded-full grid place-items-center font-extrabold shrink-0"
+                className="w-10 h-10 lg:w-11 lg:h-11 rounded-full grid place-items-center font-extrabold shrink-0"
                 style={{ background: 'var(--hero)', color: 'var(--acc)' }}
               >
                 {avatar}
@@ -518,25 +524,30 @@ export function ChatView() {
 
       {/* Conversation Column */}
       <div
-        className={`surface-card overflow-hidden flex flex-col min-h-0 relative ${vanishMode ? 'chat-vanish' : ''}`}
+        data-testid="chat-conversation-panel"
+        className={`surface-card flex-1 min-h-0 overflow-hidden flex flex-col relative ${vanishMode ? 'chat-vanish' : ''}`}
       >
         {/* Header */}
         <div
-          className="flex items-center gap-2 px-4 py-3 border-b"
+          className="shrink-0 flex items-center gap-2 px-4 py-3 border-b"
           style={{ background: 'var(--side)', borderColor: 'var(--line)' }}
         >
           <div
             className="w-10 h-10 rounded-full grid place-items-center font-extrabold shrink-0"
             style={{ background: 'var(--hero)', color: 'var(--acc)' }}
           >
-            {curThread === 'us' ? peerPartner[0] : '🔖'}
+            {curThread === 'us' ? partnerInitial : '🔖'}
           </div>
           <div className="min-w-0 flex-1 ml-1">
             <strong className="block text-base leading-tight truncate">
-              {curThread === 'us' ? peerPartner : 'Saved messages'}
+              {curThread === 'us' ? partnerLabel : 'Saved messages'}
             </strong>
             <small className="block text-xs" style={{ color: 'var(--mut)' }}>
-              {curThread === 'us' ? 'online' : 'only you can see this'}
+              {curThread === 'us'
+                ? isPaired
+                  ? 'paired 1-to-1'
+                  : 'pair with your partner to chat together'
+                : 'only you can see this'}
             </small>
           </div>
 
@@ -665,6 +676,19 @@ export function ChatView() {
             </div>
           )}
 
+          {visibleMessages.length === 0 && (
+            <div className="m-auto text-center max-w-xs px-4 py-6 rounded-2xl" style={{ background: 'var(--card)', color: 'var(--mut)' }}>
+              <p className="text-sm font-extrabold" style={{ color: 'var(--ink)' }}>
+                {curThread === 'us' ? `Start chatting with ${partnerLabel}` : 'Your private saved notes'}
+              </p>
+              <p className="text-xs mt-1">
+                {curThread === 'us'
+                  ? 'Send a message, photo, voice note, or poll below.'
+                  : 'Keep links, reminders, and quick thoughts just for yourself.'}
+              </p>
+            </div>
+          )}
+
           {visibleMessages.map((m) => {
             if (m.k === 'call') {
               return (
@@ -709,7 +733,7 @@ export function ChatView() {
                     className="border-l-[3px] rounded-md px-2 py-1 mb-1.5 text-xs"
                     style={{ borderColor: 'var(--acc)', background: 'rgba(127,127,127,0.14)', color: 'var(--mut)' }}
                   >
-                    <strong className="block">{quoted.w === 'me' ? 'You' : peerPartner}</strong>
+                    <strong className="block">{quoted.w === 'me' ? 'You' : partnerLabel}</strong>
                     {previewMsg(quoted).slice(0, 60)}
                   </div>
                 )}
@@ -910,7 +934,7 @@ export function ChatView() {
 
         {/* Composer or Voice Recorder */}
         {recording ? (
-          <div className="flex items-center gap-3 px-3 py-2.5" style={{ background: 'var(--side)' }}>
+          <div className="shrink-0 flex items-center gap-3 px-3 py-2.5 border-t" style={{ background: 'var(--side)', borderColor: 'var(--line)' }}>
             <button
               type="button"
               onClick={() => stopVoiceRecording(false)}
@@ -937,7 +961,11 @@ export function ChatView() {
             </button>
           </div>
         ) : (
-          <div className="relative flex items-end gap-1.5 px-3 py-2.5 border-t" style={{ background: 'var(--side)', borderColor: 'var(--line)' }}>
+          <div
+            data-testid="chat-composer"
+            className="shrink-0 relative flex items-end gap-1.5 px-3 py-2.5 border-t"
+            style={{ background: 'var(--side)', borderColor: 'var(--line)' }}
+          >
             <button
               type="button"
               onClick={(e) => {
@@ -1213,9 +1241,9 @@ export function ChatView() {
               className="w-28 h-28 rounded-full grid place-items-center text-4xl font-extrabold"
               style={{ background: 'var(--soft)', color: 'var(--acc)' }}
             >
-              {peerPartner[0]}
+              {partnerInitial}
             </div>
-            <h3 className="text-2xl font-extrabold">{peerPartner}</h3>
+            <h3 className="text-2xl font-extrabold">{partnerLabel}</h3>
             <p className="text-sm tabular-nums" style={{ color: 'var(--mut)' }}>
               {callState.status}
             </p>

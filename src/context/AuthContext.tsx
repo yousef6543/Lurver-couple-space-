@@ -8,7 +8,12 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider, hasFirestoreDb, youtubeGoogleProvider } from '../firebase';
 import { upsertUserProfile } from '../services/musicRoomFirestore';
-import type { PairStatusPayload, PublicAccountProfile } from '../utils/pairingLogic';
+import type {
+  AccountHealthPrivacy,
+  PairStatusPayload,
+  PublicAccountProfile,
+  UserGender,
+} from '../utils/pairingLogic';
 
 export interface AppSessionUser {
   uid: string;
@@ -50,10 +55,18 @@ function mapAccountProfileToSessionUser(profile: PublicAccountProfile): AppSessi
   };
 }
 
+export interface AccountProfilePatch {
+  displayName?: string;
+  gender?: UserGender;
+  currency?: string;
+  preferences?: Partial<AccountHealthPrivacy>;
+}
+
 interface AuthContextValue {
   user: AppSessionUser | null;
   accountProfile: PublicAccountProfile | null;
   pairStatus: PairStatusPayload | null;
+  canAccessCancerCare: boolean;
   pairingDismissedForSession: boolean;
   isGuest: boolean;
   loading: boolean;
@@ -61,7 +74,14 @@ interface AuthContextValue {
   youtubeAccessToken: string | null;
   signInWithGoogle: () => Promise<AppSessionUser | null>;
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
-  registerWithEmail: (displayName: string, email: string, password: string) => Promise<boolean>;
+  registerWithEmail: (
+    displayName: string,
+    email: string,
+    password: string,
+    gender?: UserGender,
+    currency?: string
+  ) => Promise<boolean>;
+  updateAccountProfile: (patch: AccountProfilePatch) => Promise<{ ok: boolean; error?: string }>;
   pairWithPartner: (codeOrEmail: string) => Promise<{ ok: boolean; error?: string }>;
   unpairPartner: () => Promise<{ ok: boolean; error?: string }>;
   refreshPairStatus: () => Promise<void>;
@@ -237,7 +257,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const registerWithEmail = useCallback(
-    async (displayName: string, email: string, password: string): Promise<boolean> => {
+    async (
+      displayName: string,
+      email: string,
+      password: string,
+      gender: UserGender = 'other',
+      currency = 'USD'
+    ): Promise<boolean> => {
       setAuthError(null);
       try {
         const resp = await fetch('/api/auth/register', {
@@ -247,6 +273,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: displayName.trim(),
             email: email.trim(),
             password,
+            gender,
+            currency,
           }),
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -273,6 +301,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     },
     []
+  );
+
+  const updateAccountProfile = useCallback(
+    async (patch: AccountProfilePatch): Promise<{ ok: boolean; error?: string }> => {
+      const token = await getIdToken().catch(() => null);
+      if (!token) return { ok: false, error: 'Please sign in first.' };
+      try {
+        const resp = await fetch('/api/account/profile', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(patch),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          user?: PublicAccountProfile;
+          pairStatus?: PairStatusPayload;
+          error?: string;
+        };
+        if (!resp.ok || !data.user || !data.pairStatus) {
+          return { ok: false, error: data.error || 'Could not update your profile.' };
+        }
+        setAccountProfile(data.user);
+        setPairStatus(data.pairStatus);
+        if (passwordSessionRef.current) {
+          setPasswordSession({ token: passwordSessionRef.current.token, profile: data.user });
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while updating settings.' };
+      }
+    },
+    [getIdToken]
   );
 
   const refreshPairStatus = useCallback(async () => {
@@ -421,12 +483,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
+  const canAccessCancerCare = Boolean(accountProfile?.canAccessCancerCare);
+
   return (
     <AuthContext.Provider
       value={{
         user,
         accountProfile,
         pairStatus,
+        canAccessCancerCare,
         pairingDismissedForSession,
         isGuest: false,
         loading,
@@ -435,6 +500,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signInWithEmail,
         registerWithEmail,
+        updateAccountProfile,
         pairWithPartner,
         unpairPartner,
         refreshPairStatus,

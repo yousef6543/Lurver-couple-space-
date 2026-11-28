@@ -1,5 +1,59 @@
 import type { PartnerName } from './spaceLogic';
 
+export type UserGender = 'female' | 'male' | 'other';
+
+export interface AccountHealthPrivacy {
+  periodTrackingEnabled: boolean;
+  sharePeriodWithPartner: boolean;
+  generalHealthEnabled: boolean;
+  shareGeneralHealthWithPartner: boolean;
+}
+
+export const DEFAULT_HEALTH_PRIVACY: AccountHealthPrivacy = {
+  periodTrackingEnabled: false,
+  sharePeriodWithPartner: false,
+  generalHealthEnabled: false,
+  shareGeneralHealthWithPartner: false,
+};
+
+export const CANCER_CARE_AUTHORIZED_EMAILS = [
+  'yousefesammalaysia@gmail.com',
+  'yousefesam922@gmail.com',
+] as const;
+
+export function normalizeGender(raw: unknown): UserGender {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'female' || val === 'male' || val === 'other') return val;
+  return 'other';
+}
+
+export function sanitizeHealthPrivacy(raw: unknown): AccountHealthPrivacy {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    periodTrackingEnabled: Boolean(obj.periodTrackingEnabled),
+    sharePeriodWithPartner: Boolean(obj.sharePeriodWithPartner),
+    generalHealthEnabled: Boolean(obj.generalHealthEnabled),
+    shareGeneralHealthWithPartner: Boolean(obj.shareGeneralHealthWithPartner),
+  };
+}
+
+/**
+ * Exclusive Cancer Care access rule:
+ * Only yousefesammalaysia@gmail.com, yousefesam922@gmail.com, and their
+ * active 1-to-1 paired partner can see or access the Cancer Care section.
+ */
+export function hasCancerCareAccess(
+  userEmail?: string | null,
+  partnerEmail?: string | null
+): boolean {
+  const normUser = normalizeEmail(userEmail ?? '');
+  const normPartner = normalizeEmail(partnerEmail ?? '');
+  return (
+    (CANCER_CARE_AUTHORIZED_EMAILS as readonly string[]).includes(normUser) ||
+    (CANCER_CARE_AUTHORIZED_EMAILS as readonly string[]).includes(normPartner)
+  );
+}
+
 export interface PublicAccountProfile {
   uid: string;
   email: string;
@@ -11,6 +65,10 @@ export interface PublicAccountProfile {
   partnerSlot: PartnerName;
   provider: 'password' | 'google';
   createdAt: number;
+  gender: UserGender;
+  currency: string;
+  preferences: AccountHealthPrivacy;
+  canAccessCancerCare: boolean;
 }
 
 export interface PairedPartnerSummary {
@@ -19,6 +77,9 @@ export interface PairedPartnerSummary {
   displayName: string;
   photoURL: string | null;
   partnerSlot: PartnerName;
+  gender: UserGender;
+  currency: string;
+  preferences: AccountHealthPrivacy;
 }
 
 export interface PairStatusPayload {

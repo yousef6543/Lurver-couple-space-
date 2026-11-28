@@ -34,8 +34,9 @@ interface OverlayNoteCardProps {
 }
 
 export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) {
-  const { activePartner, showToast } = useSpace();
+  const { activePartner, showToast, resolveSlotLabel } = useSpace();
   const { user } = useAuth();
+  const authorLabel = resolveSlotLabel(note.author);
   const {
     updateNoteText,
     updateNoteTheme,
@@ -295,13 +296,13 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         <div className="flex items-center gap-1.5 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 shrink-0 opacity-60" />
           <span className="text-[11px] font-extrabold truncate">
-            {note.author === 'Syasya' ? '🍓' : '🌵'} {note.author}
+            {authorLabel}
           </span>
           {!editable && (
             <span
               className="inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0"
               style={{ color: theme.mutedColor }}
-              title={`Read-only note from ${note.author}`}
+              title={`Read-only note from ${authorLabel}`}
             >
               <Lock className="w-2.5 h-2.5" />
               Read-only
@@ -648,7 +649,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
           ) : (
             <>
               <span className="text-[10.5px] font-bold" style={{ color: theme.mutedColor }}>
-                From {note.author} · {formatScratchpadTimestamp(note.updatedAt)}
+                From {authorLabel} · {formatScratchpadTimestamp(note.updatedAt)}
               </span>
               {note.media.length > 0 && (
                 <button

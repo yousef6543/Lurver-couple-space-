@@ -263,6 +263,22 @@ describe('Cross-Account Floating Notes Permissions & Live Health & Care Notifica
       waitForWs(wsYousef, (m) => m.type === 'COUPLE_INIT'),
     ]);
 
+    // Opt-in period tracking & partner sharing for Syasya
+    const optInRes = await fetch(`http://127.0.0.1:${port}/api/account/profile`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-syasya',
+      },
+      body: JSON.stringify({
+        preferences: {
+          periodTrackingEnabled: true,
+          sharePeriodWithPartner: true,
+        },
+      }),
+    });
+    assert.equal(optInRes.status, 200);
+
     const baseHealth = createSeedHealthState();
 
     // Syasya updates Period & Cycle -> Yousef gets live COUPLE_HEALTH_SYNC + COUPLE_NOTIFICATION
@@ -281,6 +297,10 @@ describe('Cross-Account Floating Notes Permissions & Live Health & Care Notifica
     const periodHealth = {
       ...baseHealth,
       period: { ...baseHealth.period, currentMoment: 'Need cuddles' },
+      periodBySlot: {
+        ...baseHealth.periodBySlot,
+        Syasya: { ...baseHealth.period, currentMoment: 'Need cuddles' },
+      },
     };
     const pRes = await fetch(`http://127.0.0.1:${port}/api/couple/health`, {
       method: 'PUT',

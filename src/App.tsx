@@ -21,21 +21,30 @@ import { OverlayNotesLayer } from './components/OverlayNotesLayer';
 import { LiveNotificationBanner } from './components/LiveNotificationBanner';
 import { AuthGateView } from './components/AuthGateView';
 import { PairingGateView } from './components/PairingGateView';
+import { WallpaperProvider } from './context/WallpaperContext';
+import { BackgroundWallpaper } from './components/BackgroundWallpaper';
+import { WallpaperPickerModal } from './components/WallpaperPickerModal';
 
 function AppShell() {
   const { view, toastMessage } = useSpace();
 
   return (
     <>
-      <div className="space-bg" aria-hidden="true" />
-      <div className="grid grid-cols-1 lg:grid-cols-[250px_1fr] min-h-screen">
+      <BackgroundWallpaper />
+      <div
+        className={
+          view === 'chat'
+            ? 'flex flex-col lg:grid lg:grid-cols-[250px_1fr] h-dvh overflow-hidden'
+            : 'flex flex-col lg:grid lg:grid-cols-[250px_1fr] min-h-dvh'
+        }
+      >
         <Sidebar />
 
         <main
           className={
             view === 'chat'
-              ? 'p-3 sm:p-4 lg:p-[18px] pb-[100px] lg:pb-[104px] min-w-0'
-              : 'px-3.5 pt-4 pb-[112px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[118px] min-w-0'
+              ? 'flex-1 min-h-0 flex flex-col px-2.5 pt-2.5 sm:px-4 sm:pt-4 lg:px-[18px] lg:pt-[18px] pb-[148px] min-w-0'
+              : 'flex-1 px-3.5 pt-4 pb-[152px] sm:px-6 lg:px-[34px] lg:pt-[30px] lg:pb-[156px] min-w-0'
           }
         >
           {view === 'home' && <HomeView />}
@@ -55,6 +64,7 @@ function AppShell() {
       <DeepPlannerModal />
       <GlobalSearchModal />
       <SettingsModal />
+      <WallpaperPickerModal />
 
       {toastMessage && (
         <div
@@ -75,7 +85,7 @@ function AuthenticatedAppGate() {
   if (loading) {
     return (
       <div className="relative min-h-screen w-full flex items-center justify-center p-6">
-        <div className="space-bg" aria-hidden="true" />
+        <BackgroundWallpaper />
         <div className="surface-card relative z-10 px-7 py-5 text-center">
           <p className="text-sm font-extrabold" style={{ color: 'var(--ink)' }}>
             Loading your private space…
@@ -103,11 +113,13 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <SpaceProvider>
-          <MusicRoomProvider>
-            <OverlayNotesProvider>
-              <AuthenticatedAppGate />
-            </OverlayNotesProvider>
-          </MusicRoomProvider>
+          <WallpaperProvider>
+            <MusicRoomProvider>
+              <OverlayNotesProvider>
+                <AuthenticatedAppGate />
+              </OverlayNotesProvider>
+            </MusicRoomProvider>
+          </WallpaperProvider>
         </SpaceProvider>
       </AuthProvider>
     </ErrorBoundary>

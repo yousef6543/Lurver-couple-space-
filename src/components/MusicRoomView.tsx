@@ -165,7 +165,7 @@ export function MusicRoomView() {
           <div className="surface-card p-5 space-y-1">
             <p className="font-bold">Authoritative Playback Sync</p>
             <p className="text-sm" style={{ color: 'var(--mut)' }}>
-              Server-timestamped play, pause, seek, and skip commands keep both devices aligned across Cairo and Kuala Lumpur.
+              Server-timestamped play, pause, seek, and skip commands keep both devices aligned across any distance.
             </p>
           </div>
           <div className="surface-card p-5 space-y-1">
@@ -201,7 +201,7 @@ export function MusicRoomView() {
               onChange={(e) => setGuestNameInput(e.target.value)}
               maxLength={40}
               aria-label="Your display name"
-              placeholder="Your name (e.g. Syasya or Yousef)"
+              placeholder="Your display name"
               className="flex-1 min-w-[180px] px-4 py-3 rounded-full text-sm font-semibold border"
               style={{ background: 'var(--side)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />
@@ -324,7 +324,7 @@ export function MusicRoomView() {
               value={newRoomName}
               onChange={(e) => setNewRoomName(e.target.value)}
               maxLength={80}
-              placeholder="New Music Room name (e.g. Cairo ↔ KL Night)"
+              placeholder="New Music Room name (e.g. Late Night Chill)"
               className="flex-1 min-w-0 px-4 py-2.5 rounded-full text-sm border"
               style={{ background: 'var(--side)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />
@@ -345,7 +345,7 @@ export function MusicRoomView() {
               value={joinCodeInput}
               onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
               maxLength={12}
-              placeholder="Join with 6-letter code (e.g. SY2026)"
+              placeholder="Join with 6-letter code (e.g. AB12CD)"
               className="flex-1 min-w-0 px-4 py-2.5 rounded-full text-sm uppercase tracking-wider border"
               style={{ background: 'var(--side)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />

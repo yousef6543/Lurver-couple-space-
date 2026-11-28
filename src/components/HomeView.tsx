@@ -22,17 +22,21 @@ import {
   formatScratchpadTimestamp,
   toIsoDate,
 } from '../utils/spaceLogic';
+import { formatSingleCurrency } from '../utils/currencyLogic';
 import { TopBar } from './TopBar';
 
 export function HomeView() {
   const {
     state,
-    activePartner,
+    activeDisplayName,
+    viewerCurrency,
+    resolveSlotLabel,
     toggleTask,
     updateScratchpad,
     clearScratchpad,
     setView,
     openRooms,
+    setSettingsOpen,
     studySecondsLeft,
     studyRunning,
     studyLabel,
@@ -41,7 +45,8 @@ export function HomeView() {
   } = useSpace();
 
   const now = new Date();
-  const daysCount = computeDaysTogether(state.anniversaryDate, now);
+  const hasAnniversary = Boolean(state.anniversaryDate && state.anniversaryDate.trim());
+  const daysCount = hasAnniversary ? computeDaysTogether(state.anniversaryDate, now) : 0;
   const completedTasksCount = state.tasks.filter((t) => t.done).length;
   const todayIso = toIsoDate(now);
   const upcomingEvents = state.events
@@ -49,7 +54,10 @@ export function HomeView() {
     .sort((a, b) => a.date.localeCompare(b.date));
   const nextEvent = upcomingEvents[0];
 
-  const moneySummary = computeMoneySummary(state.goals, state.expenses);
+  const moneySummary = computeMoneySummary(state.goals, state.expenses, viewerCurrency, {
+    Syasya: resolveSlotLabel('Syasya'),
+    Yousef: resolveSlotLabel('Yousef'),
+  });
   const weeklyStudyMins = aggregateWeeklyStudyMinutes(state.studySessions, now.getTime());
 
   const previewCells = buildThreeWeekPreview(now);
@@ -69,13 +77,15 @@ export function HomeView() {
           Your shared life, one calm space at a time.
         </p>
         <div className="flex flex-wrap items-center gap-3 mt-7 mb-3.5">
-          <div
-            className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 tabular-nums"
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 tabular-nums transition-opacity hover:opacity-90"
             style={{ background: 'var(--soft)', color: 'var(--acc)' }}
           >
             <span>✦</span>
-            <span>{daysCount.toLocaleString('en-US')} days</span>
-          </div>
+            <span>{hasAnniversary ? `${daysCount.toLocaleString('en-US')} days` : 'Set anniversary date'}</span>
+          </button>
           <button
             type="button"
             onClick={() => openRooms('music')}
@@ -135,11 +145,11 @@ export function HomeView() {
           <small className="text-[12px] sm:text-[13px] tracking-[0.06em] uppercase font-semibold" style={{ color: 'var(--mut)' }}>
             Saved together
           </small>
-          <strong className="block text-[32px] sm:text-[40px] font-extrabold tracking-[-0.02em] my-1.5 leading-[1.15] tabular-nums">
-            ${Math.round(moneySummary.totalSaved).toLocaleString('en-US')}
+          <strong className="block text-[26px] sm:text-[34px] font-extrabold tracking-[-0.02em] my-1.5 leading-[1.15] tabular-nums truncate">
+            {formatSingleCurrency(moneySummary.totalSaved, viewerCurrency)}
           </strong>
           <span className="text-sm" style={{ color: 'var(--mut)' }}>
-            Shared goal
+            {state.goals.length > 0 ? `${state.goals.length} shared ${state.goals.length === 1 ? 'goal' : 'goals'}` : 'No goals yet'}
           </span>
           <ArrowUpRight className="w-5 h-5 absolute right-4 sm:right-6 top-6 sm:top-8" style={{ color: 'var(--acc)' }} />
         </button>
@@ -185,40 +195,49 @@ export function HomeView() {
             </button>
           </div>
 
-          <div className="mt-5 divide-y" style={{ borderColor: 'var(--line)' }}>
-            {state.tasks.slice(0, 4).map((t) => (
-              <div
-                key={t.id}
-                className="grid grid-cols-[34px_1fr_auto] items-center gap-3.5 py-3.5"
-                style={{ borderColor: 'var(--line)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => toggleTask(t.id)}
-                  aria-label={`Toggle: ${t.title}`}
-                  className="w-[26px] h-[26px] rounded-full flex items-center justify-center transition-colors"
-                  style={{
-                    border: t.done ? '2px solid transparent' : '2px solid var(--mut)',
-                    color: 'var(--acc)',
-                    background: t.done ? 'var(--soft)' : 'transparent',
-                  }}
+          {state.tasks.length === 0 ? (
+            <div className="mt-5 p-5 rounded-2xl text-center space-y-1.5" style={{ background: 'var(--hero)' }}>
+              <p className="text-sm font-extrabold">No tasks yet</p>
+              <p className="text-xs" style={{ color: 'var(--mut)' }}>
+                Add your first shared task to get started together.
+              </p>
+            </div>
+          ) : (
+            <div className="mt-5 divide-y" style={{ borderColor: 'var(--line)' }}>
+              {state.tasks.slice(0, 4).map((t) => (
+                <div
+                  key={t.id}
+                  className="grid grid-cols-[34px_1fr_auto] items-center gap-3.5 py-3.5"
+                  style={{ borderColor: 'var(--line)' }}
                 >
-                  {t.done && <Check className="w-4 h-4 stroke-[2.8]" />}
-                </button>
-                <div className="min-w-0">
-                  <strong className={`block text-[17px] sm:text-[18px] font-bold truncate ${t.done ? 'line-through opacity-70' : ''}`}>
-                    {t.title}
-                  </strong>
-                  <small className="text-[14px]" style={{ color: 'var(--mut)' }}>
-                    {t.assignee} · {t.done ? 'completed' : t.statusLabel}
-                  </small>
+                  <button
+                    type="button"
+                    onClick={() => toggleTask(t.id)}
+                    aria-label={`Toggle: ${t.title}`}
+                    className="w-[26px] h-[26px] rounded-full flex items-center justify-center transition-colors"
+                    style={{
+                      border: t.done ? '2px solid transparent' : '2px solid var(--mut)',
+                      color: 'var(--acc)',
+                      background: t.done ? 'var(--soft)' : 'transparent',
+                    }}
+                  >
+                    {t.done && <Check className="w-4 h-4 stroke-[2.8]" />}
+                  </button>
+                  <div className="min-w-0">
+                    <strong className={`block text-[17px] sm:text-[18px] font-bold truncate ${t.done ? 'line-through opacity-70' : ''}`}>
+                      {t.title}
+                    </strong>
+                    <small className="text-[14px]" style={{ color: 'var(--mut)' }}>
+                      {t.assignee === 'Both' ? 'Both' : resolveSlotLabel(t.assignee)} · {t.done ? 'completed' : t.statusLabel}
+                    </small>
+                  </div>
+                  <time className="text-sm tabular-nums whitespace-nowrap" style={{ color: 'var(--mut)' }}>
+                    {t.dueTime}
+                  </time>
                 </div>
-                <time className="text-sm tabular-nums whitespace-nowrap" style={{ color: 'var(--mut)' }}>
-                  {t.dueTime}
-                </time>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="surface-card p-6 sm:px-7 sm:py-[26px] flex flex-col">
@@ -269,14 +288,21 @@ export function HomeView() {
           </div>
 
           <div className="flex flex-wrap gap-4 mt-auto pt-6 text-sm" style={{ color: 'var(--mut)' }}>
-            <span className="inline-flex items-center gap-2">
-              <i className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: 'var(--acc)' }} />
-              10 Date night
-            </span>
-            <span className="inline-flex items-center gap-2">
-              <i className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: 'var(--mut)' }} />
-              14 Bill due
-            </span>
+            {upcomingEvents.length === 0 ? (
+              <span>No upcoming events scheduled yet.</span>
+            ) : (
+              upcomingEvents.slice(0, 2).map((ev, idx) => (
+                <span key={ev.id} className="inline-flex items-center gap-2 truncate max-w-full">
+                  <i
+                    className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+                    style={{ background: idx === 0 ? 'var(--acc)' : 'var(--mut)' }}
+                  />
+                  <span className="truncate">
+                    {ev.date.slice(8)} {ev.title}
+                  </span>
+                </span>
+              ))
+            )}
           </div>
         </section>
       </div>
@@ -302,13 +328,15 @@ export function HomeView() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span
-              className="text-xs font-semibold px-3 py-1.5 rounded-full whitespace-nowrap"
-              style={{ background: 'var(--hero)', color: 'var(--mut)' }}
-            >
-              {state.scratchpad.updatedBy === 'Syasya' ? '🍓' : '🌵'} {state.scratchpad.updatedBy} ·{' '}
-              {formatScratchpadTimestamp(state.scratchpad.updatedAt, now.getTime())}
-            </span>
+            {state.scratchpad.updatedAt > 0 && (
+              <span
+                className="text-xs font-semibold px-3 py-1.5 rounded-full whitespace-nowrap"
+                style={{ background: 'var(--hero)', color: 'var(--mut)' }}
+              >
+                {resolveSlotLabel(state.scratchpad.updatedBy)} ·{' '}
+                {formatScratchpadTimestamp(state.scratchpad.updatedAt, now.getTime())}
+              </span>
+            )}
             {state.scratchpad.content.length > 0 && (
               <button
                 type="button"
@@ -346,7 +374,7 @@ export function HomeView() {
           />
           <div className="flex items-center justify-between gap-2 mt-2 text-xs font-medium" style={{ color: 'var(--mut)' }}>
             <span>
-              Writing as <strong style={{ color: 'var(--ink)' }}>{activePartner}</strong> · Auto-saved
+              Writing as <strong style={{ color: 'var(--ink)' }}>{activeDisplayName}</strong> · Auto-saved
             </span>
             <span className="tabular-nums">
               {state.scratchpad.content.length} / {SCRATCHPAD_MAX_LENGTH}
@@ -374,21 +402,30 @@ export function HomeView() {
               </button>
             </div>
 
-            <div className="space-y-4 mt-4">
-              {state.activities.slice(0, 3).map((act) => (
-                <button
-                  key={act.id}
-                  type="button"
-                  onClick={() => setView(act.targetView)}
-                  className="block w-full text-left group"
-                >
-                  <p className="text-[17px] sm:text-[18px] font-bold group-hover:underline">{act.headline}</p>
-                  <small className="block text-[15px] font-medium mt-0.5" style={{ color: 'var(--mut)' }}>
-                    {act.detail}
-                  </small>
-                </button>
-              ))}
-            </div>
+            {state.activities.length === 0 ? (
+              <div className="mt-4 p-5 rounded-2xl text-center space-y-1.5" style={{ background: 'var(--hero)' }}>
+                <p className="text-sm font-extrabold">Nothing logged yet</p>
+                <p className="text-xs" style={{ color: 'var(--mut)' }}>
+                  Your recent tasks, calendar plans, expenses, and memories will appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4 mt-4">
+                {state.activities.slice(0, 3).map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() => setView(act.targetView)}
+                    className="block w-full text-left group"
+                  >
+                    <p className="text-[17px] sm:text-[18px] font-bold group-hover:underline">{act.headline}</p>
+                    <small className="block text-[15px] font-medium mt-0.5" style={{ color: 'var(--mut)' }}>
+                      {act.detail}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 

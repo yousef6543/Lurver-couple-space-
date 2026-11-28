@@ -11,6 +11,7 @@ import type {
   HealthHubTarget,
 } from '../utils/coupleSyncLogic';
 import type { PairStatusPayload, PublicAccountProfile } from '../utils/pairingLogic';
+import type { WorkspaceSyncPayload } from '../data/seedData';
 
 export interface CoupleRequestAuth {
   token?: string | null;
@@ -167,6 +168,24 @@ export async function syncCoupleHealthRemote(
   }
 }
 
+export async function syncCoupleWorkspaceRemote(
+  workspace: WorkspaceSyncPayload,
+  auth: CoupleRequestAuth
+): Promise<{ workspace: WorkspaceSyncPayload; version: number } | null> {
+  if (!auth.token) return null;
+  try {
+    const resp = await fetch('/api/couple/workspace', {
+      method: 'PUT',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({ workspace }),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as { workspace: WorkspaceSyncPayload; version: number };
+  } catch {
+    return null;
+  }
+}
+
 export async function markCoupleNotificationsReadRemote(
   ids: string[] | undefined,
   auth: CoupleRequestAuth
@@ -207,6 +226,7 @@ export type CoupleRemoteSyncEvent =
     }
   | { type: 'COUPLE_NOTES_SYNC'; notes: OverlayNote[]; version: number }
   | { type: 'COUPLE_HEALTH_SYNC'; health: SharedHealthState; version: number }
+  | { type: 'COUPLE_WORKSPACE_SYNC'; workspace: WorkspaceSyncPayload; version: number }
   | {
       type: 'COUPLE_NOTIFICATION';
       notification: CoupleNotification;

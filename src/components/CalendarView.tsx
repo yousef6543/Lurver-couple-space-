@@ -262,7 +262,7 @@ export function CalendarView() {
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={160}
-                placeholder="Optional note or Cairo / KL time"
+                placeholder="Optional note or time zone reminder"
                 className="w-full px-4 py-2 rounded-full text-sm border"
                 style={{ background: 'var(--side)', borderColor: 'var(--line)' }}
               />

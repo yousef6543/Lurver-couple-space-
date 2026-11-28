@@ -3,31 +3,14 @@ import { CalendarPlus, CheckSquare, Loader2, Sparkles, X } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { computeMoneySummary, toIsoDate, type Assignee, type CalendarCategory } from '../utils/spaceLogic';
 
+import { formatSingleCurrency } from '../utils/currencyLogic';
+
 interface PlannerResponse {
   summary: string;
   planSteps: string[];
   suggestedTasks: Array<{ title: string; assignee: Assignee; dueTime: string }>;
   suggestedEvent: { title: string; time: string; category: CalendarCategory } | null;
 }
-
-const PRESETS: Array<{ label: string; prompt: string }> = [
-  {
-    label: 'Budget & flight fund roadmap',
-    prompt: 'Analyze our current savings goals and shared expenses and suggest a realistic 4-week plan to grow our reunion trip fund without stress.',
-  },
-  {
-    label: 'Cairo ↔ KL weekend date',
-    prompt: 'Design a cozy long-distance weekend date plan across Egypt and Malaysia time zones that combines dinner, our shared Music Room, and a calm memory.',
-  },
-  {
-    label: 'Rebalance weekly tasks',
-    prompt: 'Look at our current tasks and suggest a balanced, calm schedule for Syasya and Yousef for the rest of the week.',
-  },
-  {
-    label: 'Study focus rhythm',
-    prompt: 'Create a sustainable Pomodoro & Deep Work study schedule we can run together in our Study Room this week.',
-  },
-];
 
 export function DeepPlannerModal() {
   const {
@@ -38,6 +21,8 @@ export function DeepPlannerModal() {
     addTask,
     addEvent,
     activePartner,
+    viewerCurrency,
+    resolveSlotLabel,
     showToast,
   } = useSpace();
 
@@ -48,14 +33,41 @@ export function DeepPlannerModal() {
 
   if (!plannerOpen) return null;
 
+  const slotAName = resolveSlotLabel('Syasya');
+  const slotBName = resolveSlotLabel('Yousef');
+
+  const presets: Array<{ label: string; prompt: string }> = [
+    {
+      label: 'Budget & trip fund roadmap',
+      prompt: 'Analyze our current savings goals and shared expenses and suggest a realistic 4-week plan to grow our shared goals without stress.',
+    },
+    {
+      label: 'Cozy weekend date plan',
+      prompt: 'Design a cozy weekend date plan that combines dinner, our shared Music Room, and a calm memory together.',
+    },
+    {
+      label: 'Rebalance weekly tasks',
+      prompt: `Look at our current tasks and suggest a balanced, calm schedule for ${slotAName} and ${slotBName} for the rest of the week.`,
+    },
+    {
+      label: 'Study focus rhythm',
+      prompt: 'Create a sustainable Pomodoro & Deep Work study schedule we can run together in our Study Room this week.',
+    },
+  ];
+
   const buildSnapshot = () => {
-    const money = computeMoneySummary(state.goals, state.expenses);
-    const openTasks = state.tasks.filter((t) => !t.done).map((t) => `${t.title} (${t.assignee}, ${t.dueTime})`);
+    const money = computeMoneySummary(state.goals, state.expenses, viewerCurrency, {
+      Syasya: slotAName,
+      Yousef: slotBName,
+    });
+    const openTasks = state.tasks
+      .filter((t) => !t.done)
+      .map((t) => `${t.title} (${t.assignee === 'Both' ? 'Both' : resolveSlotLabel(t.assignee)}, ${t.dueTime})`);
     const upcoming = state.events.slice(0, 5).map((e) => `${e.date} ${e.time}: ${e.title}`);
     return [
       `Open tasks (${openTasks.length}): ${openTasks.join('; ') || 'None'}`,
       `Upcoming events: ${upcoming.join('; ') || 'None'}`,
-      `Saved together: $${money.totalSaved} / $${money.totalGoalTarget}; Balance: ${money.settlementText}`,
+      `Saved together: ${formatSingleCurrency(money.totalSaved, viewerCurrency)} / ${formatSingleCurrency(money.totalGoalTarget, viewerCurrency)}; Balance: ${money.settlementText}`,
       `Weekly study sessions: ${state.studySessions.length}`,
     ].join('\n');
   };
@@ -126,7 +138,7 @@ export function DeepPlannerModal() {
 
         {/* Presets */}
         <div className="flex flex-wrap gap-2">
-          {PRESETS.map((p) => (
+          {presets.map((p) => (
             <button
               key={p.label}
               type="button"
@@ -155,7 +167,7 @@ export function DeepPlannerModal() {
             onChange={(e) => setQuery(e.target.value)}
             rows={3}
             maxLength={1500}
-            placeholder="Ask anything complex — e.g. How can we save $400 more in 8 weeks while keeping Friday date nights?"
+            placeholder="Ask anything complex — e.g. How can we reach our shared savings goal faster while keeping Friday date nights?"
             className="w-full px-4 py-3 rounded-2xl text-sm border resize-none"
             style={{ background: 'var(--side)', borderColor: 'var(--line)', color: 'var(--ink)' }}
           />
@@ -206,7 +218,7 @@ export function DeepPlannerModal() {
                     <div className="min-w-0">
                       <p className="font-bold text-sm truncate">{t.title}</p>
                       <p className="text-xs" style={{ color: 'var(--mut)' }}>
-                        {t.assignee} · {t.dueTime}
+                        {t.assignee === 'Both' ? 'Both' : resolveSlotLabel(t.assignee)} · {t.dueTime}
                       </p>
                     </div>
                     <button

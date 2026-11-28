@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { createSeedState, type ChatStoreState, type SharedSpaceState } from '../data/seedData';
+import {
+  createEmptySpaceState,
+  createEmptyWorkspacePayload,
+  type ChatStoreState,
+  type SharedSpaceState,
+  type WorkspaceSyncPayload,
+} from '../data/seedData';
 import {
   normalizeScratchpadText,
   type ActivityUpdate,
@@ -11,8 +17,12 @@ import {
   type SharedTask,
   type StudySessionLog,
 } from '../utils/spaceLogic';
+import { formatSingleCurrency, normalizeCurrencyCode } from '../utils/currencyLogic';
 import { ambientAudio } from '../utils/ambientAudio';
-import type { SharedHealthState } from '../utils/healthCareLogic';
+import {
+  createEmptyHealthState,
+  type SharedHealthState,
+} from '../utils/healthCareLogic';
 import { useAuth } from './AuthContext';
 import { resolveEffectivePartner } from '../utils/partnerIdentity';
 import {
@@ -28,6 +38,7 @@ import {
   fetchCoupleSpaceState,
   markCoupleNotificationsReadRemote,
   syncCoupleHealthRemote,
+  syncCoupleWorkspaceRemote,
   type CoupleRemoteSyncEvent,
 } from '../services/coupleSyncClient';
 
@@ -35,7 +46,6 @@ export type AppView = 'home' | 'chat' | 'tasks' | 'calendar' | 'rooms' | 'money'
 export type RoomSubTab = 'study' | 'music';
 export type ThemeMode = 'light' | 'dark';
 
-const STORAGE_KEY = 'ss-shared-space-v2';
 const THEME_KEY = 'ss-user';
 
 interface SpaceContextValue {
@@ -44,6 +54,10 @@ interface SpaceContextValue {
   peerPartner: PartnerName;
   activeDisplayName: string;
   pairedPartnerName: string;
+  isPaired: boolean;
+  viewerCurrency: string;
+  partnerCurrency: string | null;
+  resolveSlotLabel: (slot: PartnerName | 'Both') => string;
   isPartnerLocked: boolean;
   setThemeMode: (mode: ThemeMode) => void;
   view: AppView;
@@ -127,85 +141,101 @@ const SpaceContext = createContext<SpaceContextValue | null>(null);
 
 function mergeHealthState(
   raw: Partial<SharedHealthState> | undefined,
-  seed: SharedHealthState
+  base: SharedHealthState
 ): SharedHealthState {
-  if (!raw || typeof raw !== 'object') return seed;
+  if (!raw || typeof raw !== 'object') return base;
   return {
     period: {
-      ...seed.period,
+      ...base.period,
       ...(raw.period ?? {}),
       loggedPeriodDates: Array.isArray(raw.period?.loggedPeriodDates)
         ? raw.period.loggedPeriodDates
-        : seed.period.loggedPeriodDates,
+        : base.period.loggedPeriodDates,
       dailyLogs:
         raw.period?.dailyLogs && typeof raw.period.dailyLogs === 'object'
           ? raw.period.dailyLogs
-          : seed.period.dailyLogs,
-      weightLogs: Array.isArray(raw.period?.weightLogs) ? raw.period.weightLogs : seed.period.weightLogs,
+          : base.period.dailyLogs,
+      weightLogs: Array.isArray(raw.period?.weightLogs) ? raw.period.weightLogs : base.period.weightLogs,
       temperatureLogs: Array.isArray(raw.period?.temperatureLogs)
         ? raw.period.temperatureLogs
-        : seed.period.temperatureLogs,
+        : base.period.temperatureLogs,
     },
+    periodBySlot:
+      raw.periodBySlot && typeof raw.periodBySlot === 'object'
+        ? raw.periodBySlot
+        : base.periodBySlot ?? {},
+    generalHealthBySlot:
+      raw.generalHealthBySlot && typeof raw.generalHealthBySlot === 'object'
+        ? raw.generalHealthBySlot
+        : base.generalHealthBySlot ?? {},
     cancerCare: {
-      ...seed.cancerCare,
+      ...base.cancerCare,
       ...(raw.cancerCare ?? {}),
       symptomLogs: Array.isArray(raw.cancerCare?.symptomLogs)
         ? raw.cancerCare.symptomLogs
-        : seed.cancerCare.symptomLogs,
+        : base.cancerCare.symptomLogs,
       medications: Array.isArray(raw.cancerCare?.medications)
         ? raw.cancerCare.medications
-        : seed.cancerCare.medications,
+        : base.cancerCare.medications,
       appointments: Array.isArray(raw.cancerCare?.appointments)
         ? raw.cancerCare.appointments
-        : seed.cancerCare.appointments,
+        : base.cancerCare.appointments,
       doctorQuestions: Array.isArray(raw.cancerCare?.doctorQuestions)
         ? raw.cancerCare.doctorQuestions
-        : seed.cancerCare.doctorQuestions,
+        : base.cancerCare.doctorQuestions,
       supportFeed: Array.isArray(raw.cancerCare?.supportFeed)
         ? raw.cancerCare.supportFeed
-        : seed.cancerCare.supportFeed,
+        : base.cancerCare.supportFeed,
       careTeam: {
-        ...seed.cancerCare.careTeam,
+        ...base.cancerCare.careTeam,
         ...(raw.cancerCare?.careTeam ?? {}),
       },
     },
   };
 }
 
-function loadInitialState(): SharedSpaceState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SharedSpaceState>;
-      const seed = createSeedState();
-      return {
-        anniversaryDate: parsed.anniversaryDate || seed.anniversaryDate,
-        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : seed.tasks,
-        events: Array.isArray(parsed.events) ? parsed.events : seed.events,
-        goals: Array.isArray(parsed.goals) ? parsed.goals : seed.goals,
-        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : seed.expenses,
-        studySessions: Array.isArray(parsed.studySessions) ? parsed.studySessions : seed.studySessions,
-        memories: Array.isArray(parsed.memories) ? parsed.memories : seed.memories,
-        activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
-        chat: parsed.chat && Array.isArray(parsed.chat.us) ? parsed.chat : seed.chat,
-        scratchpad:
-          parsed.scratchpad && typeof parsed.scratchpad.content === 'string'
-            ? {
-                content: normalizeScratchpadText(parsed.scratchpad.content),
-                updatedBy: parsed.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
-                updatedAt:
-                  typeof parsed.scratchpad.updatedAt === 'number'
-                    ? parsed.scratchpad.updatedAt
-                    : seed.scratchpad.updatedAt,
-              }
-            : seed.scratchpad,
-        health: mergeHealthState(parsed.health, seed.health),
-      };
-    }
-  } catch {
-    // Ignore storage parse failure
-  }
-  return createSeedState();
+function mergeWorkspacePayload(raw: Partial<WorkspaceSyncPayload> | undefined): WorkspaceSyncPayload {
+  const empty = createEmptyWorkspacePayload();
+  if (!raw || typeof raw !== 'object') return empty;
+  return {
+    anniversaryDate: typeof raw.anniversaryDate === 'string' ? raw.anniversaryDate : '',
+    tasks: Array.isArray(raw.tasks) ? raw.tasks : empty.tasks,
+    events: Array.isArray(raw.events) ? raw.events : empty.events,
+    goals: Array.isArray(raw.goals) ? raw.goals : empty.goals,
+    expenses: Array.isArray(raw.expenses) ? raw.expenses : empty.expenses,
+    studySessions: Array.isArray(raw.studySessions) ? raw.studySessions : empty.studySessions,
+    memories: Array.isArray(raw.memories) ? raw.memories : empty.memories,
+    activities: Array.isArray(raw.activities) ? raw.activities : empty.activities,
+    chat: raw.chat && Array.isArray(raw.chat.us) ? raw.chat : empty.chat,
+    scratchpad:
+      raw.scratchpad && typeof raw.scratchpad.content === 'string'
+        ? {
+            content: normalizeScratchpadText(raw.scratchpad.content),
+            updatedBy: raw.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
+            updatedAt: typeof raw.scratchpad.updatedAt === 'number' ? raw.scratchpad.updatedAt : 0,
+          }
+        : empty.scratchpad,
+  };
+}
+
+function extractWorkspacePayload(full: SharedSpaceState): WorkspaceSyncPayload {
+  const chatSanitized: ChatStoreState = {
+    ...full.chat,
+    us: full.chat.us.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
+    sv: full.chat.sv.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
+  };
+  return {
+    anniversaryDate: full.anniversaryDate,
+    tasks: full.tasks,
+    events: full.events,
+    goals: full.goals,
+    expenses: full.expenses,
+    studySessions: full.studySessions,
+    memories: full.memories,
+    activities: full.activities,
+    chat: chatSanitized,
+    scratchpad: full.scratchpad,
+  };
 }
 
 function loadInitialTheme(): ThemeMode {
@@ -222,12 +252,12 @@ function loadInitialTheme(): ThemeMode {
 }
 
 export function SpaceProvider({ children }: { children: React.ReactNode }) {
-  const { user, accountProfile, pairStatus, applyLivePairUpdate, getIdToken } = useAuth();
+  const { user, accountProfile, pairStatus, canAccessCancerCare, applyLivePairUpdate, getIdToken } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [view, setView] = useState<AppView>('home');
   const [roomSubTab, setRoomSubTab] = useState<RoomSubTab>('study');
-  const [healthHub, setHealthHub] = useState<HealthHubTarget>('period');
-  const [state, setState] = useState<SharedSpaceState>(loadInitialState);
+  const [healthHub, setHealthHub] = useState<HealthHubTarget>('general');
+  const [state, setState] = useState<SharedSpaceState>(() => createEmptySpaceState());
 
   // Live couple notifications & browser alerts
   const [notifications, setNotifications] = useState<CoupleNotification[]>([]);
@@ -253,7 +283,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const [plannerContext, setPlannerContext] = useState('general');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const channelRef = useRef<BroadcastChannel | null>(null);
+  const workspaceSyncTimerRef = useRef<number | null>(null);
 
   const fallbackIdentity = resolveEffectivePartner({
     email: user?.email,
@@ -263,9 +293,28 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   });
   const activePartner: PartnerName = accountProfile?.partnerSlot ?? fallbackIdentity.partner;
   const peerPartner: PartnerName = activePartner === 'Syasya' ? 'Yousef' : 'Syasya';
-  const activeDisplayName = accountProfile?.displayName || user?.displayName || activePartner;
-  const pairedPartnerName = pairStatus?.partner?.displayName || peerPartner;
+  const activeDisplayName = accountProfile?.displayName || user?.displayName || 'You';
+  const isPaired = Boolean(pairStatus?.paired && pairStatus?.partner);
+  const pairedPartnerName = pairStatus?.partner?.displayName || 'Partner';
+  const viewerCurrency = normalizeCurrencyCode(accountProfile?.currency || 'USD');
+  const partnerCurrency = pairStatus?.partner?.currency
+    ? normalizeCurrencyCode(pairStatus.partner.currency)
+    : null;
   const isPartnerLocked = Boolean(user && !user.isGuest);
+
+  const resolveSlotLabel = useCallback(
+    (slot: PartnerName | 'Both'): string => {
+      if (slot === 'Both') return 'Both';
+      return slot === activePartner ? activeDisplayName : pairedPartnerName;
+    },
+    [activePartner, activeDisplayName, pairedPartnerName]
+  );
+
+  useEffect(() => {
+    if (!canAccessCancerCare && healthHub === 'cancer') {
+      setHealthHub('general');
+    }
+  }, [canAccessCancerCare, healthHub]);
 
   const activePartnerRef = useRef<PartnerName>(activePartner);
   activePartnerRef.current = activePartner;
@@ -333,68 +382,61 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  // Persist + broadcast cross-tab updates
-  const persistState = useCallback((next: SharedSpaceState) => {
-    try {
-      const chatSanitized: ChatStoreState = {
-        ...next.chat,
-        us: next.chat.us.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
-        sv: next.chat.sv.filter((m) => !m.v && ['t', 'poll', 'loc', 'call', 'img'].includes(m.k)),
-      };
-      const payload = JSON.stringify({ ...next, chat: chatSanitized });
-      localStorage.setItem(STORAGE_KEY, payload);
-      channelRef.current?.postMessage({ type: 'SPACE_SYNC', state: { ...next, chat: chatSanitized } });
-    } catch {
-      // Quota or private mode
-    }
-  }, []);
+  // Schedule debounced server sync for workspace data (strictly isolated per account / 1-to-1 pair)
+  const scheduleWorkspaceRemoteSync = useCallback(
+    (next: SharedSpaceState) => {
+      if (!user || user.isGuest) return;
+      if (workspaceSyncTimerRef.current) {
+        window.clearTimeout(workspaceSyncTimerRef.current);
+      }
+      const payload = extractWorkspacePayload(next);
+      workspaceSyncTimerRef.current = window.setTimeout(() => {
+        workspaceSyncTimerRef.current = null;
+        void (async () => {
+          const token = await getIdToken().catch(() => null);
+          if (!token) return;
+          await syncCoupleWorkspaceRemote(payload, { token });
+        })();
+      }, 220);
+    },
+    [user, getIdToken]
+  );
 
   const commitState = useCallback(
-    (updater: (prev: SharedSpaceState) => SharedSpaceState) => {
+    (updater: (prev: SharedSpaceState) => SharedSpaceState, options?: { skipWorkspaceSync?: boolean }) => {
       setState((prev) => {
         const next = updater(prev);
-        persistState(next);
+        if (!options?.skipWorkspaceSync) {
+          scheduleWorkspaceRemoteSync(next);
+        }
         return next;
       });
     },
-    [persistState]
+    [scheduleWorkspaceRemoteSync]
   );
 
-  useEffect(() => {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel('syasya-yousef-space');
-      channelRef.current = ch;
-      ch.onmessage = (e) => {
-        if (e.data?.type === 'SPACE_SYNC' && e.data.state) {
-          setState(e.data.state);
-        }
-      };
-    }
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY && e.newValue) {
-        try {
-          setState(JSON.parse(e.newValue));
-        } catch {
-          // Ignore
-        }
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      channelRef.current?.close();
-    };
-  }, []);
-
   // Cross-account / cross-device real-time sync via /api/couple/state + /ws/couple
-  // Strictly active ONLY for authenticated real accounts; clears private state on logout.
+  // Strictly isolated per account / 1-to-1 pair; resets immediately on logout or account switch.
   useEffect(() => {
+    if (workspaceSyncTimerRef.current) {
+      window.clearTimeout(workspaceSyncTimerRef.current);
+      workspaceSyncTimerRef.current = null;
+    }
+
     if (!user || user.isGuest) {
+      setState(createEmptySpaceState());
       setNotifications([]);
       setLiveAlertBanner(null);
+      setHealthHub('general');
       dispatchRemoteNotesSync([]);
       return;
     }
+
+    // Immediately clear previous account's in-memory state before hydrating new account
+    setState(createEmptySpaceState());
+    setNotifications([]);
+    setLiveAlertBanner(null);
+    dispatchRemoteNotesSync([]);
 
     let cancelled = false;
     let ws: WebSocket | null = null;
@@ -403,13 +445,13 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     let reconnectAttempt = 0;
 
     const applyRemoteHealth = (incomingHealth: SharedHealthState) => {
-      const seed = createSeedState();
-      const mergedHealth = mergeHealthState(incomingHealth, seed.health);
-      setState((prev) => {
-        const next = { ...prev, health: mergedHealth };
-        persistState(next);
-        return next;
-      });
+      const mergedHealth = mergeHealthState(incomingHealth, createEmptyHealthState());
+      setState((prev) => ({ ...prev, health: mergedHealth }));
+    };
+
+    const applyRemoteWorkspace = (incomingWorkspace: Partial<WorkspaceSyncPayload> | undefined) => {
+      const mergedWs = mergeWorkspacePayload(incomingWorkspace);
+      setState((prev) => ({ ...prev, ...mergedWs }));
     };
 
     const hydrateFromServer = async () => {
@@ -420,9 +462,10 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       if (res.user && res.pairStatus) {
         applyLivePairUpdate(res.user, res.pairStatus);
       }
-      if (res.snapshot.health) {
-        applyRemoteHealth(res.snapshot.health);
-      }
+      setState({
+        ...mergeWorkspacePayload(res.snapshot.workspace),
+        health: mergeHealthState(res.snapshot.health, createEmptyHealthState()),
+      });
       if (Array.isArray(res.snapshot.notifications)) {
         setNotifications(res.snapshot.notifications);
       }
@@ -459,7 +502,10 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
               if (msg.user && msg.pairStatus) {
                 applyLivePairUpdate(msg.user, msg.pairStatus);
               }
-              if (msg.snapshot.health) applyRemoteHealth(msg.snapshot.health);
+              setState({
+                ...mergeWorkspacePayload(msg.snapshot.workspace),
+                health: mergeHealthState(msg.snapshot.health, createEmptyHealthState()),
+              });
               if (Array.isArray(msg.snapshot.notifications)) {
                 setNotifications(msg.snapshot.notifications);
               }
@@ -470,6 +516,8 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
               dispatchRemoteNotesSync(msg.notes);
             } else if (msg.type === 'COUPLE_HEALTH_SYNC' && msg.health) {
               applyRemoteHealth(msg.health);
+            } else if (msg.type === 'COUPLE_WORKSPACE_SYNC' && msg.workspace) {
+              applyRemoteWorkspace(msg.workspace);
             } else if (msg.type === 'COUPLE_NOTIFICATION' && msg.notification) {
               if (Array.isArray(msg.notifications)) {
                 setNotifications((prev) => mergeNotificationLists(prev, msg.notifications));
@@ -489,9 +537,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
                       targetView: 'health',
                     };
                     if (prev.activities.some((a) => a.id === entry.id)) return prev;
-                    const next = { ...prev, activities: [entry, ...prev.activities].slice(0, 20) };
-                    persistState(next);
-                    return next;
+                    return { ...prev, activities: [entry, ...prev.activities].slice(0, 20) };
                   });
                 }
               }
@@ -536,7 +582,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         ws.close();
       }
     };
-  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, applyLivePairUpdate, persistState, triggerPartnerAlertBanner]);
+  }, [user?.uid, user?.isGuest, pairStatus?.pairId, getIdToken, applyLivePairUpdate, triggerPartnerAlertBanner]);
 
   // Global Cmd/Ctrl+K shortcut for search
   useEffect(() => {
@@ -594,7 +640,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
               activities: pushActivity(
                 s,
                 activePartner,
-                `${activePartner === 'Syasya' ? '🍓' : '🌵'} ${activePartner} completed a ${mins}m study session`,
+                `${activeDisplayName} completed a ${mins}m study session`,
                 studyLabel || 'Great focus!',
                 'rooms'
               ),
@@ -607,7 +653,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       });
     }, 1000);
     return () => window.clearInterval(iv);
-  }, [studyRunning, studyTotalSeconds, studyPhase, studyLabel, studyMode, activePartner, commitState, showToast]);
+  }, [studyRunning, studyTotalSeconds, studyPhase, studyLabel, studyMode, activePartner, activeDisplayName, commitState, showToast]);
 
   const setThemeMode = useCallback((mode: ThemeMode) => {
     setTheme(mode);
@@ -645,7 +691,6 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         const target = prev.tasks.find((t) => t.id === id);
         if (!target) return prev;
         const nextDone = !target.done;
-        const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
         return {
           ...prev,
           tasks: prev.tasks.map((t) => (t.id === id ? { ...t, done: nextDone } : t)),
@@ -653,7 +698,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
             ? pushActivity(
                 prev,
                 activePartner,
-                `${emoji} ${activePartner} checked off “${target.title}”`,
+                `${activeDisplayName} checked off “${target.title}”`,
                 'You’re both making progress.',
                 'tasks'
               )
@@ -661,27 +706,26 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [activePartner, commitState]
+    [activePartner, activeDisplayName, commitState]
   );
 
   const addTask = useCallback(
     (task: Omit<SharedTask, 'id'>) => {
       const id = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
       commitState((prev) => ({
         ...prev,
         tasks: [{ ...task, id }, ...prev.tasks],
         activities: pushActivity(
           prev,
           activePartner,
-          `${emoji} ${activePartner} added task “${task.title}”`,
-          `${task.assignee} · ${task.dueTime}`,
+          `${activeDisplayName} added task “${task.title}”`,
+          `${resolveSlotLabel(task.assignee)} · ${task.dueTime}`,
           'tasks'
         ),
       }));
       showToast('Task added');
     },
-    [activePartner, commitState, showToast]
+    [activePartner, activeDisplayName, resolveSlotLabel, commitState, showToast]
   );
 
   const updateTask = useCallback(
@@ -709,21 +753,20 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const addEvent = useCallback(
     (event: Omit<SharedEvent, 'id'>) => {
       const id = `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
       commitState((prev) => ({
         ...prev,
         events: [...prev.events, { ...event, id }].sort((a, b) => a.date.localeCompare(b.date)),
         activities: pushActivity(
           prev,
           activePartner,
-          `${emoji} ${activePartner} planned “${event.title}”`,
+          `${activeDisplayName} planned “${event.title}”`,
           `${event.date} · ${event.time}`,
           'calendar'
         ),
       }));
       showToast('Event added to shared calendar');
     },
-    [activePartner, commitState, showToast]
+    [activePartner, activeDisplayName, commitState, showToast]
   );
 
   const updateEvent = useCallback(
@@ -751,18 +794,19 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const addGoal = useCallback(
     (goal: Omit<SavingsGoal, 'id'>) => {
       const id = `g_${Date.now().toString(36)}`;
-      commitState((prev) => ({ ...prev, goals: [...prev.goals, { ...goal, id }] }));
+      const currency = normalizeCurrencyCode(goal.currency || viewerCurrency);
+      commitState((prev) => ({ ...prev, goals: [...prev.goals, { ...goal, currency, id }] }));
       showToast('Savings goal added');
     },
-    [commitState, showToast]
+    [viewerCurrency, commitState, showToast]
   );
 
   const contributeGoal = useCallback(
     (id: string, amount: number) => {
       if (!Number.isFinite(amount) || amount <= 0) return;
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
       commitState((prev) => {
         const goal = prev.goals.find((g) => g.id === id);
+        const goalCur = normalizeCurrencyCode(goal?.currency || viewerCurrency);
         return {
           ...prev,
           goals: prev.goals.map((g) =>
@@ -772,16 +816,16 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
             ? pushActivity(
                 prev,
                 activePartner,
-                `${emoji} ${activePartner} added $${amount} to “${goal.title}”`,
+                `${activeDisplayName} added ${formatSingleCurrency(amount, goalCur)} to “${goal.title}”`,
                 'Closer to your shared goal.',
                 'money'
               )
             : prev.activities,
         };
       });
-      showToast(`Added $${amount} to goal`);
+      showToast('Added contribution to goal');
     },
-    [activePartner, commitState, showToast]
+    [activePartner, activeDisplayName, viewerCurrency, commitState, showToast]
   );
 
   const deleteGoal = useCallback(
@@ -795,21 +839,21 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const addExpense = useCallback(
     (expense: Omit<SharedExpense, 'id'>) => {
       const id = `ex_${Date.now().toString(36)}`;
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
+      const currency = normalizeCurrencyCode(expense.currency || viewerCurrency);
       commitState((prev) => ({
         ...prev,
-        expenses: [{ ...expense, id }, ...prev.expenses],
+        expenses: [{ ...expense, currency, id }, ...prev.expenses],
         activities: pushActivity(
           prev,
           activePartner,
-          `${emoji} ${activePartner} logged $${expense.amount.toFixed(2)} for ${expense.title}`,
-          `${expense.category} · paid by ${expense.paidBy}`,
+          `${activeDisplayName} logged ${formatSingleCurrency(expense.amount, currency)} for ${expense.title}`,
+          `${expense.category} · paid by ${resolveSlotLabel(expense.paidBy)}`,
           'money'
         ),
       }));
       showToast('Expense logged');
     },
-    [activePartner, commitState, showToast]
+    [activePartner, activeDisplayName, viewerCurrency, resolveSlotLabel, commitState, showToast]
   );
 
   const deleteExpense = useCallback(
@@ -821,20 +865,19 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const settleAllExpenses = useCallback(() => {
-    const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
     commitState((prev) => ({
       ...prev,
       expenses: prev.expenses.map((e) => ({ ...e, settled: true })),
       activities: pushActivity(
         prev,
         activePartner,
-        `${emoji} ${activePartner} marked shared balances settled`,
+        `${activeDisplayName} marked shared balances settled`,
         'All even again.',
         'money'
       ),
     }));
     showToast('Balances marked settled');
-  }, [activePartner, commitState, showToast]);
+  }, [activePartner, activeDisplayName, commitState, showToast]);
 
   // Study controls
   const startPauseStudy = useCallback(() => {
@@ -873,7 +916,6 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const addMemory = useCallback(
     (memory: Omit<SharedMemory, 'id' | 'createdAt' | 'paletteSeed'>) => {
       const id = `mem_${Date.now().toString(36)}`;
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
       commitState((prev) => ({
         ...prev,
         memories: [
@@ -883,14 +925,14 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         activities: pushActivity(
           prev,
           activePartner,
-          `${emoji} ${activePartner} added a new memory`,
+          `${activeDisplayName} added a new memory`,
           `“${memory.title}” · just now`,
           'memories'
         ),
       }));
       showToast('Memory saved');
     },
-    [activePartner, commitState, showToast]
+    [activePartner, activeDisplayName, commitState, showToast]
   );
 
   const toggleFavoriteMemory = useCallback(
@@ -950,27 +992,35 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     showToast('Scratchpad cleared');
   }, [activePartner, commitState, showToast]);
 
-  // Health & Care mutations — every change syncs across accounts and alerts both partners
+  // Health & Care mutations — every change syncs across accounts respecting server-enforced privacy
   const updateHealth = useCallback(
     (
       updater: (prev: SharedHealthState) => SharedHealthState,
       activity?: { hub?: HealthHubTarget; headline: string; detail: string }
     ) => {
-      const emoji = activePartner === 'Syasya' ? '🍓' : '🌵';
       const hub: HealthHubTarget = activity?.hub ?? healthHubRef.current;
+      const hubLabel =
+        hub === 'cancer'
+          ? 'Cancer Care & Support'
+          : hub === 'general'
+            ? 'Health & Wellness'
+            : 'Period & Cycle';
       const headline =
         activity?.headline?.trim() ||
-        `${emoji} ${activePartner} updated ${hub === 'cancer' ? 'Cancer Care' : 'Period & Cycle'}`;
+        `${activeDisplayName} updated ${hubLabel}`;
       const detail =
         activity?.detail?.trim() ||
-        'Shared Health & Care data was updated.';
+        'Health & Care was updated.';
 
       const nextHealth = updater(stateRef.current.health);
-      commitState((prev) => ({
-        ...prev,
-        health: nextHealth,
-        activities: pushActivity(prev, activePartner, headline, detail, 'health'),
-      }));
+      commitState(
+        (prev) => ({
+          ...prev,
+          health: nextHealth,
+          activities: pushActivity(prev, activePartner, headline, detail, 'health'),
+        }),
+        { skipWorkspaceSync: true }
+      );
 
       void (async () => {
         const token = await getIdToken().catch(() => null);
@@ -980,12 +1030,18 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
           { hub, headline, detail },
           { token }
         );
+        if (res?.health) {
+          setState((prev) => ({
+            ...prev,
+            health: mergeHealthState(res.health, createEmptyHealthState()),
+          }));
+        }
         if (res?.notifications) {
           setNotifications((prev) => mergeNotificationLists(prev, res.notifications!));
         }
       })();
     },
-    [activePartner, commitState, getIdToken]
+    [activePartner, activeDisplayName, commitState, getIdToken]
   );
 
   const setAnniversaryDate = useCallback(
@@ -1003,47 +1059,27 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       try {
         const parsed = JSON.parse(jsonStr) as Partial<SharedSpaceState>;
         if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.events)) return false;
-        const seed = createSeedState();
         const merged: SharedSpaceState = {
-          anniversaryDate: parsed.anniversaryDate || seed.anniversaryDate,
-          tasks: parsed.tasks,
-          events: parsed.events,
-          goals: Array.isArray(parsed.goals) ? parsed.goals : seed.goals,
-          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : seed.expenses,
-          studySessions: Array.isArray(parsed.studySessions) ? parsed.studySessions : seed.studySessions,
-          memories: Array.isArray(parsed.memories) ? parsed.memories : seed.memories,
-          activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
-          chat: parsed.chat && Array.isArray(parsed.chat.us) ? parsed.chat : seed.chat,
-          scratchpad:
-            parsed.scratchpad && typeof parsed.scratchpad.content === 'string'
-              ? {
-                  content: normalizeScratchpadText(parsed.scratchpad.content),
-                  updatedBy: parsed.scratchpad.updatedBy === 'Yousef' ? 'Yousef' : 'Syasya',
-                  updatedAt:
-                    typeof parsed.scratchpad.updatedAt === 'number'
-                      ? parsed.scratchpad.updatedAt
-                      : Date.now(),
-                }
-              : seed.scratchpad,
-          health: mergeHealthState(parsed.health, seed.health),
+          ...mergeWorkspacePayload(parsed),
+          health: mergeHealthState(parsed.health, createEmptyHealthState()),
         };
         setState(merged);
-        persistState(merged);
+        scheduleWorkspaceRemoteSync(merged);
         showToast('Backup restored');
         return true;
       } catch {
         return false;
       }
     },
-    [persistState, showToast]
+    [scheduleWorkspaceRemoteSync, showToast]
   );
 
   const resetDemoData = useCallback(() => {
-    const fresh = createSeedState();
+    const fresh = createEmptySpaceState();
     setState(fresh);
-    persistState(fresh);
-    showToast('Workspace reset to starter data');
-  }, [persistState, showToast]);
+    scheduleWorkspaceRemoteSync(fresh);
+    showToast('Workspace cleared to fresh empty state');
+  }, [scheduleWorkspaceRemoteSync, showToast]);
 
   const openPlanner = useCallback((ctx = 'general') => {
     setPlannerContext(ctx);
@@ -1060,6 +1096,10 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         peerPartner,
         activeDisplayName,
         pairedPartnerName,
+        isPaired,
+        viewerCurrency,
+        partnerCurrency,
+        resolveSlotLabel,
         isPartnerLocked,
         setThemeMode,
         view,

@@ -1,16 +1,22 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   Download,
   HeartHandshake,
+  Image as ImageIcon,
   Link2Off,
   RotateCcw,
+  ShieldCheck,
   Upload,
+  UserCog,
   X,
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
+import { useWallpaper } from '../context/WallpaperContext';
+import { SUPPORTED_CURRENCIES } from '../utils/currencyLogic';
+import type { UserGender } from '../utils/pairingLogic';
 
 export function SettingsModal() {
   const {
@@ -23,9 +29,15 @@ export function SettingsModal() {
     resetDemoData,
     showToast,
   } = useSpace();
-  const { pairStatus, pairWithPartner, unpairPartner } = useAuth();
+  const { accountProfile, pairStatus, pairWithPartner, unpairPartner, updateAccountProfile } = useAuth();
+  const { activeWallpaper, setPickerOpen } = useWallpaper();
 
   const [dateInput, setDateInput] = useState(state.anniversaryDate);
+  const [nameInput, setNameInput] = useState(accountProfile?.displayName || '');
+  const [genderInput, setGenderInput] = useState<UserGender>(accountProfile?.gender || 'other');
+  const [currencyInput, setCurrencyInput] = useState(accountProfile?.currency || 'USD');
+  const [profileBusy, setProfileBusy] = useState(false);
+
   const [partnerCodeInput, setPartnerCodeInput] = useState('');
   const [pairError, setPairError] = useState<string | null>(null);
   const [pairBusy, setPairBusy] = useState(false);
@@ -33,7 +45,66 @@ export function SettingsModal() {
   const [copiedCode, setCopiedCode] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setDateInput(state.anniversaryDate);
+  }, [state.anniversaryDate]);
+
+  useEffect(() => {
+    if (accountProfile) {
+      setNameInput(accountProfile.displayName || '');
+      setGenderInput(accountProfile.gender || 'other');
+      setCurrencyInput(accountProfile.currency || 'USD');
+    }
+  }, [accountProfile]);
+
   if (!settingsOpen) return null;
+
+  const prefs = accountProfile?.preferences ?? {
+    generalHealthEnabled: false,
+    shareGeneralHealthWithPartner: false,
+    periodTrackingEnabled: false,
+    sharePeriodWithPartner: false,
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileBusy(true);
+    try {
+      const res = await updateAccountProfile({
+        displayName: nameInput.trim() || undefined,
+        gender: genderInput,
+        currency: currencyInput,
+      });
+      if (res.ok) {
+        showToast('Profile & currency settings saved');
+      } else {
+        showToast(res.error || 'Could not update profile');
+      }
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleTogglePref = async (
+    patch: Partial<{
+      generalHealthEnabled: boolean;
+      shareGeneralHealthWithPartner: boolean;
+      periodTrackingEnabled: boolean;
+      sharePeriodWithPartner: boolean;
+    }>
+  ) => {
+    setProfileBusy(true);
+    try {
+      const res = await updateAccountProfile({ preferences: patch });
+      if (res.ok) {
+        showToast('Health privacy updated');
+      } else if (res.error) {
+        showToast(res.error);
+      }
+    } finally {
+      setProfileBusy(false);
+    }
+  };
 
   const handleCopyCode = async () => {
     if (!pairStatus?.pairCode) return;
@@ -118,7 +189,7 @@ export function SettingsModal() {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-xl font-extrabold">Pairing, settings &amp; backup</h2>
+          <h2 className="text-xl font-extrabold">Profile, pairing &amp; settings</h2>
           <button
             type="button"
             onClick={() => setSettingsOpen(false)}
@@ -128,6 +199,183 @@ export function SettingsModal() {
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Background Wallpaper */}
+        <div
+          className="p-4 rounded-2xl border flex items-center justify-between gap-3"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <div className="min-w-0">
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+              style={{ color: 'var(--mut)' }}
+            >
+              <ImageIcon className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+              <span>Background Wallpaper</span>
+            </span>
+            <p className="text-sm font-extrabold truncate mt-1">{activeWallpaper.name}</p>
+            <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
+              {activeWallpaper.kind === 'video' ? 'Live video wallpaper' : activeWallpaper.subtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="settings-open-wallpaper-btn"
+            onClick={() => {
+              setSettingsOpen(false);
+              setPickerOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-full text-xs font-extrabold shrink-0"
+            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+          >
+            Change / Upload
+          </button>
+        </div>
+
+        {/* Account Profile, Gender & Currency */}
+        <form
+          onSubmit={handleSaveProfile}
+          className="p-4 rounded-2xl border space-y-3"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <span
+            className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+            style={{ color: 'var(--mut)' }}
+          >
+            <UserCog className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+            <span>Your Profile &amp; Currency</span>
+          </span>
+
+          <div className="space-y-2">
+            <input
+              type="text"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              placeholder="Display name"
+              aria-label="Display name"
+              className="w-full px-3.5 py-2 rounded-full text-xs font-semibold border"
+              style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                data-testid="settings-gender-select"
+                value={genderInput}
+                onChange={(e) => setGenderInput(e.target.value as UserGender)}
+                aria-label="Gender"
+                className="px-3 py-2 rounded-full text-xs font-semibold border"
+                style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+              >
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+                <option value="other">Other</option>
+              </select>
+
+              <select
+                data-testid="settings-currency-select"
+                value={currencyInput}
+                onChange={(e) => setCurrencyInput(e.target.value)}
+                aria-label="Preferred currency"
+                className="px-3 py-2 rounded-full text-xs font-semibold border"
+                style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+              >
+                {SUPPORTED_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={profileBusy}
+              className="w-full py-2 rounded-full text-xs font-extrabold disabled:opacity-60"
+              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+            >
+              {profileBusy ? 'Saving…' : 'Save Profile & Currency'}
+            </button>
+          </div>
+        </form>
+
+        {/* Health & Care Privacy Controls */}
+        <div
+          className="p-4 rounded-2xl border space-y-2.5"
+          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+        >
+          <span
+            className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider"
+            style={{ color: 'var(--mut)' }}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--acc)' }} />
+            <span>Health &amp; Care Privacy</span>
+          </span>
+
+          <div className="space-y-2 text-xs">
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="font-semibold">Use Health &amp; Wellness tracker</span>
+              <input
+                type="checkbox"
+                checked={prefs.generalHealthEnabled}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { generalHealthEnabled: true }
+                      : { generalHealthEnabled: false, shareGeneralHealthWithPartner: false }
+                  )
+                }
+                className="accent-[var(--acc)] w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="font-semibold">Share Health &amp; Wellness with partner</span>
+              <input
+                type="checkbox"
+                checked={prefs.shareGeneralHealthWithPartner}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { generalHealthEnabled: true, shareGeneralHealthWithPartner: true }
+                      : { shareGeneralHealthWithPartner: false }
+                  )
+                }
+                className="accent-[var(--acc)] w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 cursor-pointer pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
+              <span className="font-semibold">Use Period &amp; Cycle tracker</span>
+              <input
+                type="checkbox"
+                checked={prefs.periodTrackingEnabled}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { periodTrackingEnabled: true }
+                      : { periodTrackingEnabled: false, sharePeriodWithPartner: false }
+                  )
+                }
+                className="accent-[var(--acc)] w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 cursor-pointer">
+              <span className="font-semibold">Share Period &amp; Cycle with partner</span>
+              <input
+                type="checkbox"
+                checked={prefs.sharePeriodWithPartner}
+                disabled={profileBusy}
+                onChange={(e) =>
+                  void handleTogglePref(
+                    e.target.checked
+                      ? { periodTrackingEnabled: true, sharePeriodWithPartner: true }
+                      : { sharePeriodWithPartner: false }
+                  )
+                }
+                className="accent-[var(--acc)] w-4 h-4"
+              />
+            </label>
+          </div>
         </div>
 
         {/* 1-to-1 Partner Pairing Section */}
@@ -285,7 +533,7 @@ export function SettingsModal() {
             style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Reset local demo data
+            Clear workspace data
           </button>
         </div>
       </div>

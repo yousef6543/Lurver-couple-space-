@@ -163,7 +163,8 @@ export function groupPeriodCycles(loggedDates: string[]): CycleSpan[] {
 
 export function computeCycleStatus(
   state: PeriodCycleState,
-  todayIso: string = toIsoDate(new Date())
+  todayIso: string = toIsoDate(new Date()),
+  trackerName = 'Your partner'
 ): CycleStatusSummary {
   const safeCycleSetting = Math.max(21, Math.min(45, Math.round(state.cycleLengthDays || 28)));
   const safePeriodSetting = Math.max(2, Math.min(10, Math.round(state.periodLengthDays || 4)));
@@ -256,7 +257,7 @@ export function computeCycleStatus(
     conceptionChance = 'Low';
     partnerTip =
       daysUntilNextPeriod <= 7
-        ? 'Syasya’s current cycle is coming to an end. Be patient, listen more, and provide the comfort and support needed.'
+        ? `${trackerName}’s current cycle is coming to an end. Be patient, listen more, and provide the comfort and support needed.`
         : 'Wind-down phase — check on sleep, hydration, and send an unexpected sweet voice note.';
   }
 
@@ -504,9 +505,147 @@ export interface CancerCareState {
   careTeam: CareTeamContacts;
 }
 
+// ============================================================================
+// 3. GENERAL HEALTH & WELLNESS (EVERYONE — MEN & WOMEN, OPTIONAL & SHAREABLE)
+// ============================================================================
+
+export const GENERAL_WELLNESS_MOODS = [
+  'Energized',
+  'Calm',
+  'Okay',
+  'Tired',
+  'Stressed',
+  'Recovering',
+  'Sore',
+  'Grateful',
+] as const;
+
+export const GENERAL_SYMPTOM_OPTIONS = [
+  'Headache',
+  'Fatigue',
+  'Muscle soreness',
+  'Low sleep',
+  'Stomach upset',
+  'Allergies',
+  'Cold / flu',
+  'Stress / tension',
+  'Back pain',
+  'Feeling strong',
+] as const;
+
+export interface GeneralWellnessCheckIn {
+  id: string;
+  date: string; // YYYY-MM-DD
+  energyLevel: number; // 1..5
+  mood: string;
+  sleepHours: number; // 0..16
+  hydrationGlasses: number; // 0..16
+  symptoms: string[];
+  note: string;
+  createdAt: number;
+}
+
+export interface GeneralMedicationItem {
+  id: string;
+  name: string;
+  dosage: string;
+  scheduleTime: string;
+  takenDates: string[];
+}
+
+export interface GeneralAppointmentItem {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  time: string;
+  location: string;
+  notes: string;
+}
+
+export interface GeneralVitalEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  label: 'Weight (kg)' | 'Temperature (°C)' | 'Blood Pressure' | 'Heart Rate (bpm)';
+  value: string;
+  note?: string;
+  createdAt: number;
+}
+
+export interface GeneralHealthPersonalData {
+  checkIns: GeneralWellnessCheckIn[];
+  medications: GeneralMedicationItem[];
+  appointments: GeneralAppointmentItem[];
+  vitals: GeneralVitalEntry[];
+  partnerSupportNote: string;
+  updatedAt: number;
+}
+
 export interface SharedHealthState {
   period: PeriodCycleState;
+  periodBySlot?: Partial<Record<PartnerName, PeriodCycleState>>;
+  generalHealthBySlot?: Partial<Record<PartnerName, GeneralHealthPersonalData>>;
   cancerCare: CancerCareState;
+}
+
+export function createEmptyPeriodState(): PeriodCycleState {
+  return {
+    cycleLengthDays: 28,
+    periodLengthDays: 4,
+    loggedPeriodDates: [],
+    dailyLogs: {},
+    currentMoment: '',
+    currentMomentUpdatedAt: 0,
+    currentMomentBy: 'Syasya',
+    comfortLevel: 'neutral',
+    partnerSupportNote: '',
+    partnerSupportUpdatedAt: 0,
+    weightLogs: [],
+    temperatureLogs: [],
+  };
+}
+
+export function createEmptyGeneralHealthPersonalData(): GeneralHealthPersonalData {
+  return {
+    checkIns: [],
+    medications: [],
+    appointments: [],
+    vitals: [],
+    partnerSupportNote: '',
+    updatedAt: 0,
+  };
+}
+
+export function createEmptyCancerCareState(todayIso: string = toIsoDate(new Date())): CancerCareState {
+  return {
+    patientPartner: 'Syasya',
+    currentSignal: 'steady',
+    signalUpdatedAt: 0,
+    signalUpdatedBy: 'Syasya',
+    hydrationGoalGlasses: 8,
+    hydrationTodayDate: todayIso,
+    hydrationTodayCount: 0,
+    symptomLogs: [],
+    medications: [],
+    appointments: [],
+    doctorQuestions: [],
+    supportFeed: [],
+    careTeam: {
+      oncologist: '',
+      nurseLine: '',
+      hospital: '',
+      pharmacy: '',
+    },
+  };
+}
+
+export function createEmptyHealthState(now: Date = new Date()): SharedHealthState {
+  const todayIso = toIsoDate(now);
+  return {
+    period: createEmptyPeriodState(),
+    periodBySlot: {},
+    generalHealthBySlot: {},
+    cancerCare: createEmptyCancerCareState(todayIso),
+  };
 }
 
 export function getCareStatusMeta(id: CareStatusSignalId): CareStatusMeta {

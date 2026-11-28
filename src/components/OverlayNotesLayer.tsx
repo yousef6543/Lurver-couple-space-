@@ -34,7 +34,7 @@ import { OverlayNoteCard } from './OverlayNoteCard';
 type TrayFilter = 'all' | 'visible' | 'saved' | 'read';
 
 export function OverlayNotesLayer() {
-  const { activePartner } = useSpace();
+  const { activePartner, activeDisplayName, resolveSlotLabel } = useSpace();
   const { user } = useAuth();
   const {
     notes,
@@ -173,7 +173,7 @@ export function OverlayNotesLayer() {
               <div>
                 <h2 className="text-lg font-extrabold tracking-tight">Floating Notes</h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--mut)' }}>
-                  Visible everywhere · Writing as <strong>{activePartner}</strong>
+                  Visible everywhere · Writing as <strong>{activeDisplayName}</strong>
                 </p>
               </div>
               <button
@@ -304,7 +304,7 @@ export function OverlayNotesLayer() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-extrabold">
-                              {note.author === 'Syasya' ? '🍓' : '🌵'} {note.author}
+                              {resolveSlotLabel(note.author)}
                               {!editable && (
                                 <span className="inline-flex items-center gap-0.5 ml-1.5 font-semibold opacity-70">
                                   <Lock className="w-2.5 h-2.5" /> Read-only
@@ -416,7 +416,7 @@ export function OverlayNotesLayer() {
               <div className="min-w-0">
                 <p className="text-sm font-extrabold truncate">{lightbox.item.name}</p>
                 <p className="text-xs" style={{ color: 'var(--mut)' }}>
-                  Shared in {lightbox.note.author}’s floating note
+                  Shared in {resolveSlotLabel(lightbox.note.author)}’s floating note
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">

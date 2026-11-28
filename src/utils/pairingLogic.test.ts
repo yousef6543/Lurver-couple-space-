@@ -2,10 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assignPartnerSlots,
+  DEFAULT_HEALTH_PRIVACY,
   evaluatePairRequest,
   generatePairCode,
+  hasCancerCareAccess,
   isValidEmail,
   normalizeEmail,
+  normalizeGender,
   normalizePairCode,
   validateRegistrationInput,
   type MinimalUserForPairing,
@@ -77,17 +80,14 @@ describe('pairingLogic pure rules', () => {
       pairId: null,
     };
 
-    // Missing target -> 404
     const missing = evaluatePairRequest({ caller: userA, target: null });
     assert.equal(missing.ok, false);
     if (!missing.ok) assert.equal(missing.code, 'TARGET_NOT_FOUND');
 
-    // Self-pair -> 400
     const self = evaluatePairRequest({ caller: userA, target: userA });
     assert.equal(self.ok, false);
     if (!self.ok) assert.equal(self.code, 'SELF_PAIR_FORBIDDEN');
 
-    // Valid 1-to-1 pairing -> ok
     const valid = evaluatePairRequest({ caller: userA, target: userB, now: 123456 });
     assert.equal(valid.ok, true);
     if (valid.ok) {
@@ -96,7 +96,6 @@ describe('pairingLogic pure rules', () => {
       assert.equal(valid.pairedAt, 123456);
     }
 
-    // Caller already paired -> 409
     const callerPaired = evaluatePairRequest({
       caller: { ...userA, pairedWithUid: userB.uid, pairId: 'pair_ab' },
       target: userC,
@@ -104,7 +103,6 @@ describe('pairingLogic pure rules', () => {
     assert.equal(callerPaired.ok, false);
     if (!callerPaired.ok) assert.equal(callerPaired.code, 'CALLER_ALREADY_PAIRED');
 
-    // Target already paired -> 409
     const targetPaired = evaluatePairRequest({
       caller: userC,
       target: { ...userA, pairedWithUid: userB.uid, pairId: 'pair_ab' },
@@ -119,5 +117,26 @@ describe('pairingLogic pure rules', () => {
       { uid: 'u2', email: 'liam@example.com', displayName: 'Liam' }
     );
     assert.notEqual(slots.u1, slots.u2);
+  });
+
+  it('grants Cancer Care access ONLY to yousefesammalaysia@gmail.com, yousefesam922@gmail.com, or their paired partner', () => {
+    assert.equal(hasCancerCareAccess('yousefesammalaysia@gmail.com', null), true);
+    assert.equal(hasCancerCareAccess('YOUSEFESAM922@GMAIL.COM', null), true);
+    assert.equal(hasCancerCareAccess('partner@example.com', 'yousefesammalaysia@gmail.com'), true);
+    assert.equal(hasCancerCareAccess('partner@example.com', 'yousefesam922@gmail.com'), true);
+    assert.equal(hasCancerCareAccess('maya@example.com', 'omar@example.com'), false);
+    assert.equal(hasCancerCareAccess('random@gmail.com', null), false);
+  });
+
+  it('normalizes gender and starts fresh accounts with all optional health sections off', () => {
+    assert.equal(normalizeGender('female'), 'female');
+    assert.equal(normalizeGender('MALE'), 'male');
+    assert.equal(normalizeGender('unknown'), 'other');
+    assert.deepEqual(DEFAULT_HEALTH_PRIVACY, {
+      periodTrackingEnabled: false,
+      sharePeriodWithPartner: false,
+      generalHealthEnabled: false,
+      shareGeneralHealthWithPartner: false,
+    });
   });
 });
