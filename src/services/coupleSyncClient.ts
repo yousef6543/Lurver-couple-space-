@@ -80,7 +80,7 @@ export async function createCoupleNoteRemote(
 
 export async function editCoupleNoteRemote(
   noteId: string,
-  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>,
+  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media' | 'noteStyle' | 'cardColor' | 'textColor'>>,
   auth: CoupleRequestAuth
 ): Promise<{ ok: boolean; status: number; notes?: OverlayNote[]; error?: string }> {
   if (!auth.token) return { ok: false, status: 401, error: 'Sign in required.' };

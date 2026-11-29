@@ -18,6 +18,10 @@ import {
   type MusicSource,
 } from './src/utils/musicSyncLogic.ts';
 import {
+  fetchYouTubePlaylistInnerTube,
+  searchYouTubeInnerTube,
+} from './src/server/youtubeMusicService.ts';
+import {
   createEmptyCancerCareState,
   createEmptyHealthState,
   createEmptyPeriodState,
@@ -76,6 +80,7 @@ import {
 import { TelegramService } from './src/server/telegramService.ts';
 import {
   getSafeInlineMediaContentType,
+  isValidTelegramAvatarTarget,
   isValidTelegramPeerId,
   validateTelegramUploadPayload,
 } from './src/utils/telegramLogic.ts';
@@ -1510,9 +1515,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
   });
 
   // ---------------------------------------------------------------------------
-  // YouTube Data API v3 Search Proxy (Server-side key, cached, policy compliant)
+  // YouTube & YouTube Music Search Proxy (Data API v3 + live InnerTube fallback)
   // ---------------------------------------------------------------------------
-  app.get('/api/youtube/search', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const handleYouTubeSearchRequest = async (req: AuthenticatedRequest, res: Response) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const rawSource = typeof req.query.source === 'string' ? req.query.source : 'all';
     const sourceFilter: 'all' | 'youtube' | 'youtube-music' =
@@ -1552,20 +1557,25 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       }
     }
 
-    if (!apiKey) {
-      res.status(503).json({
-        code: 'YOUTUBE_API_KEY_MISSING',
-        error:
-          'YouTube Data API v3 search requires YOUTUBE_API_KEY in server secrets. You can still paste any YouTube or YouTube Music URL directly into the search bar to queue and play together.',
-      });
-      return;
-    }
-
     const cacheKey = `${sourceFilter}::${rawQuery.toLowerCase()}`;
     const cached = getCachedSearch(cacheKey);
     if (cached) {
       res.json({ items: cached.items, cached: true, sourceNote: cached.sourceNote });
       return;
+    }
+
+    if (!apiKey) {
+      try {
+        const ytResult = await searchYouTubeInnerTube(rawQuery, sourceFilter, 16);
+        setCachedSearch(cacheKey, ytResult.items, ytResult.sourceNote);
+        res.json({ items: ytResult.items, cached: false, sourceNote: ytResult.sourceNote });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Unable to fetch YouTube Music results right now.',
+        });
+        return;
+      }
     }
 
     try {
@@ -1702,11 +1712,21 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
 
       setCachedSearch(cacheKey, mapped, sourceNote);
       res.json({ items: mapped, cached: false, sourceNote });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Search request failed';
-      res.status(502).json({ error: message });
+    } catch {
+      // Seamless fallback to YouTube Music InnerTube if Data API v3 fails or hits quota
+      try {
+        const ytResult = await searchYouTubeInnerTube(rawQuery, sourceFilter, 16);
+        setCachedSearch(cacheKey, ytResult.items, ytResult.sourceNote);
+        res.json({ items: ytResult.items, cached: false, sourceNote: ytResult.sourceNote });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Search request failed';
+        res.status(502).json({ error: message });
+      }
     }
-  });
+  };
+
+  app.get('/api/youtube/search', requireAuth, handleYouTubeSearchRequest);
+  app.get('/api/music/youtube/search', requireAuth, handleYouTubeSearchRequest);
 
   // Direct URL / Video ID resolver (works with or without YOUTUBE_API_KEY via official oEmbed)
   app.get('/api/youtube/resolve', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -1781,34 +1801,66 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
 
   // Server-side YouTube Data API v3 Music Home Feed (works for Guest & Google users alike)
   const HOME_MOOD_QUERIES: Record<string, string> = {
+    All: 'chill indie acoustic songs lyric audio',
     Chill: 'chill relaxing music official audio',
     Acoustic: 'acoustic guitar songs official audio',
     'Lo-fi': 'lofi chill beats study music',
-    Pop: 'pop hits official music video',
+    Pop: 'pop hits lyric audio',
     Arabic: 'arabic chill acoustic music official',
     Indie: 'indie soft pop official audio',
     Focus: 'instrumental focus study music',
   };
+
+  const EXPLORE_FILTER_QUERIES: Record<string, string> = {
+    for_you: 'best chill pop r&b acoustic songs youtube music',
+    moods: 'late night chill lofi calm atmospheric music',
+    genres: 'arabic acoustic jazz indie soul electronic music',
+    new_releases: 'new music releases official audio 2026',
+  };
+
+  app.get('/api/youtube/explore', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter.trim().toLowerCase() : 'for_you';
+    const filter = Object.prototype.hasOwnProperty.call(EXPLORE_FILTER_QUERIES, rawFilter) ? rawFilter : 'for_you';
+    const cacheKey = `explore::${filter}`;
+    const hit = getCachedSearch(cacheKey);
+    if (hit) {
+      res.json({ items: hit.items, filter, cached: true, sourceNote: hit.sourceNote });
+      return;
+    }
+    try {
+      const queryText = EXPLORE_FILTER_QUERIES[filter];
+      const ytResult = await searchYouTubeInnerTube(queryText, 'youtube-music', 18);
+      setCachedSearch(cacheKey, ytResult.items, ytResult.sourceNote);
+      res.json({ items: ytResult.items, filter, cached: false, sourceNote: ytResult.sourceNote });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load Explore feed.' });
+    }
+  });
 
   app.get('/api/youtube/home', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const rawMood = typeof req.query.mood === 'string' ? req.query.mood.trim() : 'All';
     const mood = rawMood === 'All' || Object.prototype.hasOwnProperty.call(HOME_MOOD_QUERIES, rawMood)
       ? rawMood
       : 'All';
-    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
-    if (!apiKey) {
-      res.status(503).json({
-        code: 'YOUTUBE_API_KEY_MISSING',
-        error: 'YouTube Data API v3 key is not configured on the server yet.',
-      });
-      return;
-    }
-
     const cacheKey = `home::${mood.toLowerCase()}`;
     const hit = getCachedSearch(cacheKey);
     if (hit) {
       res.json({ items: hit.items, cached: true, sourceNote: hit.sourceNote });
       return;
+    }
+
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+    if (!apiKey) {
+      try {
+        const queryText = HOME_MOOD_QUERIES[mood] || HOME_MOOD_QUERIES.All;
+        const ytResult = await searchYouTubeInnerTube(queryText, 'youtube-music', 18);
+        setCachedSearch(cacheKey, ytResult.items, ytResult.sourceNote);
+        res.json({ items: ytResult.items, cached: false, sourceNote: ytResult.sourceNote });
+        return;
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load YouTube Music Home.' });
+        return;
+      }
     }
 
     try {
@@ -1958,7 +2010,7 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
   });
 
-  // Server-side Public YouTube / YouTube Music Playlist Loader (powered by YOUTUBE_API_KEY)
+  // Server-side Public YouTube / YouTube Music Playlist Loader (Data API v3 + InnerTube)
   app.get('/api/youtube/playlist', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const playlistId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken.trim() : '';
@@ -1968,11 +2020,32 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
     const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
     if (!apiKey) {
-      res.status(503).json({
-        code: 'YOUTUBE_API_KEY_MISSING',
-        error: 'YouTube Data API v3 key is not configured on the server yet.',
-      });
-      return;
+      try {
+        const parsed = await fetchYouTubePlaylistInnerTube(playlistId, 40);
+        if (parsed.tracks.length === 0) {
+          res.status(404).json({
+            error: 'No public tracks found in this playlist. Make sure it is Public or Unlisted on YouTube.',
+          });
+          return;
+        }
+        res.json({
+          playlist: {
+            id: parsed.id,
+            title: parsed.title,
+            description: parsed.description,
+            channelTitle: parsed.channelTitle,
+            thumbnail: parsed.thumbnail,
+            itemCount: parsed.tracks.length,
+          },
+          tracks: parsed.tracks,
+          skippedCount: 0,
+          nextPageToken: null,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load YouTube playlist.' });
+        return;
+      }
     }
 
     try {
@@ -2450,12 +2523,27 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(body.id)
         ? body.id
         : `onote_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const noteStyle =
+      body.noteStyle === 'glass' || body.noteStyle === 'sticky' || body.noteStyle === 'stationery'
+        ? body.noteStyle
+        : 'stationery';
+    const cardColor =
+      typeof body.cardColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.cardColor.trim())
+        ? body.cardColor.trim().toLowerCase()
+        : '';
+    const textColor =
+      typeof body.textColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.textColor.trim())
+        ? body.textColor.trim().toLowerCase()
+        : '';
     const maxZ = currentSpace.notes.reduce((m, n) => Math.max(m, n.zIndex), 10);
     const created: OverlayNote = {
       id,
       author: partner,
       authorUid: account.uid, // Cryptographically tied to verified caller account
       theme,
+      noteStyle,
+      cardColor,
+      textColor,
       text: typeof body.text === 'string' ? body.text.replace(/\r\n/g, '\n').slice(0, OVERLAY_NOTE_MAX_TEXT) : '',
       media: sanitizeIncomingMediaList(body.media),
       x: pos.x,
@@ -2531,10 +2619,27 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       return;
     }
 
-    const body = (req.body || {}) as Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>;
-    const patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>> = {};
+    const body = (req.body || {}) as Partial<
+      Pick<OverlayNote, 'text' | 'theme' | 'media' | 'noteStyle' | 'cardColor' | 'textColor'>
+    >;
+    const patch: Partial<
+      Pick<OverlayNote, 'text' | 'theme' | 'media' | 'noteStyle' | 'cardColor' | 'textColor'>
+    > = {};
     if (typeof body.text === 'string') patch.text = body.text;
     if (typeof body.theme === 'string') patch.theme = body.theme as OverlayNoteThemeId;
+    if (body.noteStyle === 'stationery' || body.noteStyle === 'glass' || body.noteStyle === 'sticky') {
+      patch.noteStyle = body.noteStyle;
+    }
+    if (typeof body.cardColor === 'string') {
+      if (body.cardColor === '' || /^#[0-9a-fA-F]{6}$/.test(body.cardColor.trim())) {
+        patch.cardColor = body.cardColor === '' ? '' : body.cardColor.trim().toLowerCase();
+      }
+    }
+    if (typeof body.textColor === 'string') {
+      if (body.textColor === '' || /^#[0-9a-fA-F]{6}$/.test(body.textColor.trim())) {
+        patch.textColor = body.textColor === '' ? '' : body.textColor.trim().toLowerCase();
+      }
+    }
     if (Array.isArray(body.media)) patch.media = sanitizeIncomingMediaList(body.media);
 
     const now = Date.now();
@@ -2861,6 +2966,39 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
   });
 
+  app.post('/api/telegram/auth/resend-code', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const status = await telegramService.resendCode(account.uid);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not resend Telegram verification code.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/qr/start', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const payload = await telegramService.startQrLogin(account.uid);
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not start Telegram QR login.' });
+    }
+  });
+
+  app.post('/api/telegram/auth/qr/poll', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const payload = await telegramService.pollQrLogin(account.uid);
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not check Telegram QR login status.' });
+    }
+  });
+
   app.post('/api/telegram/auth/verify-code', async (req: Request, res: Response) => {
     const account = await authenticateCoupleAccount(req, res, tokenVerifier);
     if (!account) return;
@@ -2939,8 +3077,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
     const limit = Number.parseInt(String(req.query.limit || '40'), 10);
     const offsetId = req.query.offsetId ? Number.parseInt(String(req.query.offsetId), 10) : undefined;
+    const topicId = req.query.topicId ? Number.parseInt(String(req.query.topicId), 10) : undefined;
     try {
-      const messages = await telegramService.getMessages(account.uid, peerId, limit, offsetId);
+      const messages = await telegramService.getMessages(account.uid, peerId, limit, offsetId, topicId);
       res.json({ messages });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load messages.';
@@ -2958,8 +3097,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
+    const topicId = typeof req.body?.topicId === 'number' ? req.body.topicId : undefined;
     try {
-      const message = await telegramService.sendMessage(account.uid, peerId, text, replyToMsgId);
+      const message = await telegramService.sendMessage(account.uid, peerId, text, replyToMsgId, topicId);
       res.json({ message });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to send message.';
@@ -2989,6 +3129,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       }
       const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
       const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
+      const topicId = typeof req.body?.topicId === 'number' ? req.body.topicId : undefined;
+      const voiceNote = Boolean(req.body?.voiceNote);
+      const durationSec = typeof req.body?.durationSec === 'number' ? req.body.durationSec : undefined;
       try {
         const message = await telegramService.sendMedia(account.uid, peerId, {
           buffer: validated.buffer,
@@ -2996,6 +3139,9 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
           mimeType: validated.mimeType,
           caption,
           replyToMsgId,
+          topicId,
+          voiceNote,
+          durationSec,
         });
         res.json({ message });
       } catch (err) {
@@ -3075,6 +3221,259 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
       res.json({ ok: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to send reaction.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/avatar/:peerId', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramAvatarTarget(peerId)) {
+      res.status(400).json({ error: 'Invalid avatar target.' });
+      return;
+    }
+    try {
+      const avatar = await telegramService.downloadAvatar(account.uid, peerId);
+      if (!avatar) {
+        res.status(204).end();
+        return;
+      }
+      const safeType = getSafeInlineMediaContentType(avatar.mimeType);
+      res.setHeader('Content-Type', safeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(avatar.buffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Telegram avatar.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 204).end();
+    }
+  });
+
+  app.post('/api/telegram/messages/pin', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId.trim() : '';
+    const messageId = Number(req.body?.messageId);
+    const unpin = Boolean(req.body?.unpin);
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid chat or message ID.' });
+      return;
+    }
+    try {
+      await telegramService.pinMessage(account.uid, peerId, messageId, unpin);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update pinned message.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/messages/forward', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const fromPeerId = typeof req.body?.fromPeerId === 'string' ? req.body.fromPeerId.trim() : '';
+    const toPeerId = typeof req.body?.toPeerId === 'string' ? req.body.toPeerId.trim() : '';
+    const messageIds = Array.isArray(req.body?.messageIds)
+      ? req.body.messageIds.map((id: unknown) => Number(id))
+      : [];
+    if (!isValidTelegramPeerId(fromPeerId) || !isValidTelegramPeerId(toPeerId)) {
+      res.status(400).json({ error: 'Invalid source or destination Telegram chat.' });
+      return;
+    }
+    try {
+      await telegramService.forwardMessages(account.uid, fromPeerId, toPeerId, messageIds);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to forward messages.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/messages/search', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.query.peerId || '').trim();
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const limit = Number.parseInt(String(req.query.limit || '30'), 10);
+    const topicId = req.query.topicId ? Number.parseInt(String(req.query.topicId), 10) : undefined;
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      const messages = await telegramService.searchChatMessages(account.uid, peerId, q, limit, topicId);
+      res.json({ messages });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to search messages.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/messages/poll', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId.trim() : '';
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      const message = await telegramService.sendPoll(account.uid, peerId, {
+        question: typeof req.body?.question === 'string' ? req.body.question : '',
+        options: Array.isArray(req.body?.options) ? req.body.options : [],
+        multipleChoice: Boolean(req.body?.multipleChoice),
+        anonymous: req.body?.anonymous !== false,
+        quiz: Boolean(req.body?.quiz),
+        correctIndex: typeof req.body?.correctIndex === 'number' ? req.body.correctIndex : null,
+        topicId: typeof req.body?.topicId === 'number' ? req.body.topicId : undefined,
+        replyToMsgId: typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined,
+      });
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create poll.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/messages/poll-vote', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId.trim() : '';
+    const messageId = Number(req.body?.messageId);
+    const optionIndices = Array.isArray(req.body?.options)
+      ? req.body.options.map((n: unknown) => Number(n)).filter((n: number) => Number.isInteger(n) && n >= 0)
+      : [];
+    if (!isValidTelegramPeerId(peerId) || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Invalid poll message identifier.' });
+      return;
+    }
+    try {
+      const message = await telegramService.votePoll(account.uid, peerId, messageId, optionIndices);
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to vote in poll.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/messages/location', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId.trim() : '';
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
+    const topicId = typeof req.body?.topicId === 'number' ? req.body.topicId : undefined;
+    try {
+      const message = await telegramService.sendLocation(
+        account.uid,
+        peerId,
+        req.body?.latitude,
+        req.body?.longitude,
+        replyToMsgId,
+        topicId
+      );
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to share location.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/chats/:peerId/info', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      const info = await telegramService.getChatInfo(account.uid, peerId);
+      res.json({ info });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load chat info.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/telegram/chats/:peerId/mute', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    const muted = Boolean(req.body?.muted);
+    try {
+      const nextMuted = await telegramService.toggleMuteChat(account.uid, peerId, muted);
+      res.json({ muted: nextMuted });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update notification settings.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/gifs', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    try {
+      const gifs = await telegramService.listSavedGifs(account.uid);
+      res.json({ gifs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load saved GIFs.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/gifs/:docId', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const docId = String(req.params.docId || '').trim();
+    if (!/^\d{1,24}$/.test(docId)) {
+      res.status(400).json({ error: 'Invalid GIF ID.' });
+      return;
+    }
+    try {
+      const gif = await telegramService.downloadSavedGif(account.uid, docId);
+      if (!gif) {
+        res.status(204).end();
+        return;
+      }
+      const safeType = getSafeInlineMediaContentType(gif.mimeType);
+      res.setHeader('Content-Type', safeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.send(gif.buffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load GIF.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 204).end();
+    }
+  });
+
+  app.post('/api/telegram/messages/gif', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = typeof req.body?.peerId === 'string' ? req.body.peerId.trim() : '';
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      const message = await telegramService.sendSavedGif(account.uid, peerId, {
+        docId: typeof req.body?.docId === 'string' ? req.body.docId : '',
+        accessHash: typeof req.body?.accessHash === 'string' ? req.body.accessHash : '',
+        fileReferenceB64: typeof req.body?.fileReferenceB64 === 'string' ? req.body.fileReferenceB64 : '',
+        replyToMsgId: typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined,
+        topicId: typeof req.body?.topicId === 'number' ? req.body.topicId : undefined,
+      });
+      res.json({ message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send GIF.';
       res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
     }
   });

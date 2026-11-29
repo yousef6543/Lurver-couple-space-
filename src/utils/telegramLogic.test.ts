@@ -115,6 +115,19 @@ test('validateTelegramUploadPayload validates base64 buffers and enforces size c
   assert.equal(bad.ok, false);
 });
 
+import {
+  buildTelegramQrLoginUrl,
+  describeTelegramSentCode,
+  extractTelegramMigrateDc,
+  formatTelegramChecklistText,
+  isValidEmojiReaction,
+  isValidTelegramAvatarTarget,
+  normalizeEmojiInput,
+  validateTelegramGeoInput,
+  validateTelegramPollInput,
+} from './telegramLogic';
+import { filterTelegramEmojis } from './telegramEmojiCatalog';
+
 test('encryptTelegramSession and decryptTelegramSession roundtrip securely', () => {
   const secret = 'test-server-secret-value';
   const sessionStr = '1BVtsOHwBu-sample-gramjs-session-string';
@@ -122,4 +135,74 @@ test('encryptTelegramSession and decryptTelegramSession roundtrip securely', () 
   assert.notEqual(encrypted, sessionStr);
   assert.equal(decryptTelegramSession(encrypted, secret), sessionStr);
   assert.equal(decryptTelegramSession(encrypted, 'wrong-secret'), null);
+});
+
+test('describeTelegramSentCode accurately reports Telegram app vs SMS delivery', () => {
+  const appInfo = describeTelegramSentCode('auth.SentCodeTypeApp', 'auth.CodeTypeSms');
+  assert.match(appInfo.codeTypeLabel, /Telegram app/i);
+  assert.equal(appInfo.nextTypeLabel, 'SMS text message');
+  assert.equal(appInfo.canResend, true);
+
+  const smsInfo = describeTelegramSentCode('auth.SentCodeTypeSms', 'auth.CodeTypeCall');
+  assert.match(smsInfo.codeTypeLabel, /SMS/i);
+  assert.equal(smsInfo.nextTypeLabel, 'Phone call');
+});
+
+test('extractTelegramMigrateDc parses DC migration errors', () => {
+  assert.equal(extractTelegramMigrateDc('PHONE_MIGRATE_4'), 4);
+  assert.equal(extractTelegramMigrateDc('Error: NETWORK_MIGRATE_2'), 2);
+  assert.equal(extractTelegramMigrateDc('PHONE_CODE_INVALID'), null);
+});
+
+test('buildTelegramQrLoginUrl creates valid base64url tg://login token URI', () => {
+  const url = buildTelegramQrLoginUrl(Buffer.from([0xfb, 0xff, 0x01, 0x02]));
+  assert.equal(url.startsWith('tg://login?token='), true);
+  const token = url.slice('tg://login?token='.length);
+  assert.equal(token.includes('+'), false);
+  assert.equal(token.includes('/'), false);
+  assert.equal(token.includes('='), false);
+});
+
+test('isValidTelegramAvatarTarget allows me and peer IDs while rejecting traversal', () => {
+  assert.equal(isValidTelegramAvatarTarget('me'), true);
+  assert.equal(isValidTelegramAvatarTarget('-1001987654321'), true);
+  assert.equal(isValidTelegramAvatarTarget('@telegram'), true);
+  assert.equal(isValidTelegramAvatarTarget('../secret'), false);
+});
+
+test('emoji reaction validation accepts any unicode emoji or ZWJ sequence and rejects plain scripts', () => {
+  assert.equal(normalizeEmojiInput('  ❤️‍🔥  '), '❤️‍🔥');
+  assert.equal(isValidEmojiReaction('🫶'), true);
+  assert.equal(isValidEmojiReaction('🕌'), true);
+  assert.equal(isValidEmojiReaction('❤️‍🔥'), true);
+  assert.equal(isValidEmojiReaction(''), true);
+  assert.equal(isValidEmojiReaction('<script>alert(1)</script>'), false);
+});
+
+test('poll, geo, and checklist validators enforce bounds cleanly', () => {
+  const badPoll = validateTelegramPollInput({ question: 'Dinner?', options: ['Pizza'] });
+  assert.equal(badPoll.ok, false);
+
+  const okPoll = validateTelegramPollInput({
+    question: 'Dinner?',
+    options: ['Pizza', 'Sushi'],
+    quiz: true,
+    correctIndex: 1,
+  });
+  assert.equal(okPoll.ok, true);
+  if (okPoll.ok) {
+    assert.equal(okPoll.correctIndex, 1);
+    assert.equal(okPoll.multipleChoice, false);
+  }
+
+  assert.equal(validateTelegramGeoInput(30.0444, 31.2357).ok, true);
+  assert.equal(validateTelegramGeoInput(120, 31).ok, false);
+  assert.match(formatTelegramChecklistText('Trip', ['Passport', 'Tickets']), /☑️ Trip\n☐ Passport\n☐ Tickets/);
+});
+
+test('filterTelegramEmojis filters by category and search keyword', () => {
+  const hearts = filterTelegramEmojis('heart', 'love');
+  assert.equal(hearts.some((e) => e.emoji === '❤️'), true);
+  const mosque = filterTelegramEmojis('mosque', 'faith');
+  assert.equal(mosque[0]?.emoji, '🕌');
 });

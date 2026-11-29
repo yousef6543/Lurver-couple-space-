@@ -1,27 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
-  Bookmark,
+  BarChart3,
   Check,
   CheckCheck,
+  CheckSquare,
   Download,
   Edit3,
   FileText,
+  Forward,
   Globe,
+  Info,
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
   MessageCircle,
+  Mic,
+  Palette,
   Paperclip,
   Phone,
   Pin,
+  QrCode,
   RefreshCw,
   Reply,
   Search,
   Send,
   ShieldCheck,
+  Smile,
+  Square,
   Trash2,
-  Users,
   VolumeX,
   X,
 } from 'lucide-react';
@@ -31,19 +40,31 @@ import {
   cancelTelegramAuth,
   deleteTelegramMessage,
   editTelegramMessage,
+  fetchTelegramChatInfo,
   fetchTelegramDialogs,
   fetchTelegramMediaBlobUrl,
   fetchTelegramMessages,
   fetchTelegramStatus,
+  forwardTelegramMessages,
   logoutTelegramAccount,
   markTelegramRead,
+  pinTelegramMessage,
+  pollTelegramQrLogin,
   reactTelegramMessage,
+  resendTelegramCode,
+  searchTelegramChatMessages,
   searchTelegramGlobal,
   sendTelegramCode,
+  sendTelegramLocation,
   sendTelegramMedia,
   sendTelegramMessage,
+  sendTelegramPoll,
+  sendTelegramSavedGif,
+  startTelegramQrLogin,
+  toggleTelegramMuteChat,
   verifyTelegramCode,
   verifyTelegramPassword,
+  voteTelegramPoll,
 } from '../services/telegramClient';
 import {
   TELEGRAM_MAX_UPLOAD_BYTES,
@@ -51,13 +72,56 @@ import {
   normalizeTelegramCode,
   normalizeTelegramPhone,
   tokenizeTelegramText,
+  type TelegramChatInfo,
   type TelegramDialogSummary,
   type TelegramFolderFilter,
   type TelegramMessageItem,
+  type TelegramSavedGif,
   type TelegramStatusPayload,
+  type TelegramWallpaperId,
 } from '../utils/telegramLogic';
+import { TelegramAvatar } from './TelegramAvatar';
+import { TelegramEmojiPicker } from './TelegramEmojiPicker';
+import {
+  ChatInfoDrawer,
+  ChecklistCreatorModal,
+  ForwardMessageModal,
+  LocationShareModal,
+  PollCreatorModal,
+} from './TelegramModals';
 
-const TG_QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '🙏'];
+const TG_QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '🙏', '🫶'];
+const TG_WALLPAPER_STORAGE_KEY = 'ss-tg-wallpaper-v1';
+
+const TG_WALLPAPER_STYLES: Record<TelegramWallpaperId, { label: string; style: React.CSSProperties }> = {
+  clean: {
+    label: 'Clean',
+    style: { background: 'transparent' },
+  },
+  doodle: {
+    label: 'Doodle',
+    style: {
+      backgroundColor: 'rgba(14, 165, 233, 0.04)',
+      backgroundImage:
+        'radial-gradient(circle at 22px 22px, rgba(34, 158, 217, 0.14) 1.5px, transparent 0), radial-gradient(circle at 52px 48px, rgba(99, 102, 241, 0.12) 1.5px, transparent 0)',
+      backgroundSize: '68px 68px',
+    },
+  },
+  iridescent: {
+    label: 'Aurora',
+    style: {
+      background:
+        'linear-gradient(135deg, rgba(14, 165, 233, 0.10), rgba(168, 85, 247, 0.09) 52%, rgba(16, 185, 129, 0.08))',
+    },
+  },
+  glass: {
+    label: 'Midnight Glass',
+    style: {
+      background:
+        'radial-gradient(circle at 18% 15%, rgba(42, 171, 238, 0.14), transparent 45%), radial-gradient(circle at 82% 85%, rgba(99, 102, 241, 0.12), transparent 48%)',
+    },
+  },
+};
 
 function formatTelegramTime(ts: number): string {
   if (!ts) return '';
@@ -250,18 +314,23 @@ function TelegramMediaAttachment({
 }
 
 export function TelegramView() {
-  const { getIdToken } = useAuth();
+  const { user, getIdToken } = useAuth();
   const { showToast } = useSpace();
+  const accountUid = user?.uid || 'tg';
 
   const [status, setStatus] = useState<TelegramStatusPayload | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Login form inputs
+  // Login form inputs & QR state
+  const [loginMethod, setLoginMethod] = useState<'qr' | 'phone'>('qr');
   const [phoneInput, setPhoneInput] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Connected Telegram Client State
   const [dialogs, setDialogs] = useState<TelegramDialogSummary[]>([]);
@@ -272,6 +341,12 @@ export function TelegramView() {
   const [searchingGlobal, setSearchingGlobal] = useState(false);
 
   const [activePeer, setActivePeer] = useState<TelegramDialogSummary | null>(null);
+  const [activeTopicId, setActiveTopicId] = useState<number | null>(null);
+  const [chatInfo, setChatInfo] = useState<TelegramChatInfo | null>(null);
+  const [chatInfoLoading, setChatInfoLoading] = useState(false);
+  const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'media' | 'files' | 'links'>('all');
+
   const [messages, setMessages] = useState<TelegramMessageItem[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -280,12 +355,47 @@ export function TelegramView() {
   const [replyTo, setReplyTo] = useState<TelegramMessageItem | null>(null);
   const [editingMsg, setEditingMsg] = useState<TelegramMessageItem | null>(null);
   const [reactionTargetId, setReactionTargetId] = useState<number | null>(null);
+  const [showFullReactionPicker, setShowFullReactionPicker] = useState(false);
+  const [showComposerEmojiPicker, setShowComposerEmojiPicker] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showPollModal, setShowPollModal] = useState(false);
+  const [showChecklistModal, setShowChecklistModal] = useState(false);
+  const [showLocationModal, setShowLocationModal] = useState(false);
+  const [forwardMsg, setForwardMsg] = useState<TelegramMessageItem | null>(null);
+
+  // In-chat search & wallpaper
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatQuery, setInChatQuery] = useState('');
+  const [inChatResults, setInChatResults] = useState<TelegramMessageItem[] | null>(null);
+  const [inChatSearching, setInChatSearching] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+
+  const [wallpaper, setWallpaper] = useState<TelegramWallpaperId>(() => {
+    if (typeof window === 'undefined') return 'doodle';
+    const saved = window.localStorage.getItem(TG_WALLPAPER_STORAGE_KEY);
+    return saved === 'clean' || saved === 'doodle' || saved === 'iridescent' || saved === 'glass'
+      ? saved
+      : 'doodle';
+  });
+  const [showWallpaperMenu, setShowWallpaperMenu] = useState(false);
+
+  // Voice Note recording
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const recordingStartRef = useRef<number>(0);
+
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [mobileShowThread, setMobileShowThread] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activePeerRef = useRef<TelegramDialogSummary | null>(null);
+  const activeTopicIdRef = useRef<number | null>(null);
   activePeerRef.current = activePeer;
+  activeTopicIdRef.current = activeTopicId;
 
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -320,11 +430,21 @@ export function TelegramView() {
   );
 
   const loadMessages = useCallback(
-    async (peer: TelegramDialogSummary, opts?: { silent?: boolean; offsetId?: number }) => {
+    async (
+      peer: TelegramDialogSummary,
+      opts?: { silent?: boolean; offsetId?: number; topicId?: number | null }
+    ) => {
       if (!opts?.silent && !opts?.offsetId) setMessagesLoading(true);
       if (opts?.offsetId) setLoadingOlder(true);
+      const effectiveTopicId = opts?.topicId !== undefined ? opts.topicId : activeTopicIdRef.current;
       try {
-        const fetched = await fetchTelegramMessages(getIdToken, peer.peerId, 40, opts?.offsetId);
+        const fetched = await fetchTelegramMessages(
+          getIdToken,
+          peer.peerId,
+          40,
+          opts?.offsetId,
+          effectiveTopicId ?? undefined
+        );
         if (opts?.offsetId) {
           setMessages((prev) => {
             const existingIds = new Set(prev.map((m) => m.id));
@@ -355,6 +475,21 @@ export function TelegramView() {
     [getIdToken, showToast]
   );
 
+  const loadChatInfo = useCallback(
+    async (peerId: string) => {
+      setChatInfoLoading(true);
+      try {
+        const info = await fetchTelegramChatInfo(getIdToken, peerId);
+        setChatInfo(info);
+      } catch {
+        setChatInfo(null);
+      } finally {
+        setChatInfoLoading(false);
+      }
+    },
+    [getIdToken]
+  );
+
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
@@ -370,9 +505,16 @@ export function TelegramView() {
       setReplyTo(null);
       setEditingMsg(null);
       setReactionTargetId(null);
-      void loadMessages(activePeer);
+      setShowFullReactionPicker(false);
+      setActiveTopicId(null);
+      setInChatSearchOpen(false);
+      setInChatQuery('');
+      setInChatResults(null);
+      setMediaFilter('all');
+      void loadMessages(activePeer, { topicId: null });
+      void loadChatInfo(activePeer.peerId);
     }
-  }, [status?.connected, activePeer?.peerId, loadMessages]);
+  }, [status?.connected, activePeer?.peerId, loadMessages, loadChatInfo]);
 
   // Lightweight live sync polling while Telegram view is open & connected
   useEffect(() => {
@@ -385,6 +527,97 @@ export function TelegramView() {
     }, 8000);
     return () => window.clearInterval(interval);
   }, [status?.connected, loadDialogs, loadMessages]);
+
+  // Resend cooldown ticker
+  useEffect(() => {
+    const availAt = status?.resendAvailableAt;
+    if (status?.step !== 'awaiting_code' || !availAt) {
+      setResendCooldownSec(0);
+      return;
+    }
+    const update = () => {
+      const left = Math.max(0, Math.ceil((availAt - Date.now()) / 1000));
+      setResendCooldownSec(left);
+    };
+    update();
+    const iv = window.setInterval(update, 1000);
+    return () => window.clearInterval(iv);
+  }, [status?.step, status?.resendAvailableAt]);
+
+  // Start QR login automatically when user selects QR tab and Telegram is configured
+  const handleStartQr = useCallback(async () => {
+    if (!status?.configured) return;
+    setQrLoading(true);
+    setAuthError(null);
+    try {
+      const res = await startTelegramQrLogin(getIdToken);
+      if (res.status === 'connected' && res.telegramStatus) {
+        setStatus(res.telegramStatus);
+        setQrDataUrl(null);
+        showToast('Telegram account connected!');
+      } else if (res.qrDataUrl && res.qrDataUrl.startsWith('data:image/png;base64,')) {
+        setQrDataUrl(res.qrDataUrl);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not generate Telegram QR code.');
+    } finally {
+      setQrLoading(false);
+    }
+  }, [getIdToken, showToast, status?.configured]);
+
+  useEffect(() => {
+    if (
+      status &&
+      !status.connected &&
+      status.configured &&
+      status.step === 'disconnected' &&
+      loginMethod === 'qr' &&
+      !qrDataUrl &&
+      !qrLoading
+    ) {
+      void handleStartQr();
+    }
+  }, [status, loginMethod, qrDataUrl, qrLoading, handleStartQr]);
+
+  // Poll Telegram QR login status every 2.5s while QR is active
+  useEffect(() => {
+    if (
+      !status ||
+      status.connected ||
+      !status.configured ||
+      status.step !== 'disconnected' ||
+      loginMethod !== 'qr' ||
+      !qrDataUrl
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const iv = window.setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const res = await pollTelegramQrLogin(getIdToken);
+        if (cancelled) return;
+        if (res.status === 'connected' && res.telegramStatus) {
+          setQrDataUrl(null);
+          setStatus(res.telegramStatus);
+          showToast('Telegram account connected!');
+        } else if (res.status === 'awaiting_password' && res.telegramStatus) {
+          setQrDataUrl(null);
+          setStatus(res.telegramStatus);
+        } else if (res.status === 'expired') {
+          setQrDataUrl(null);
+        } else if (res.qrDataUrl && res.qrDataUrl.startsWith('data:image/png;base64,')) {
+          setQrDataUrl(res.qrDataUrl);
+        }
+      } catch {
+        // Ignore transient poll errors; user can tap Refresh QR
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(iv);
+    };
+  }, [status, loginMethod, qrDataUrl, getIdToken, showToast]);
 
   // Auth Handlers
   const handleSendCode = async (e: React.FormEvent) => {
@@ -400,9 +633,24 @@ export function TelegramView() {
       const next = await sendTelegramCode(getIdToken, normalized);
       setStatus(next);
       setCodeInput('');
-      showToast('Verification code sent to your Telegram');
+      setQrDataUrl(null);
+      showToast(next.codeTypeLabel ? `Code sent via ${next.codeTypeLabel}` : 'Verification code sent');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Could not send Telegram code.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const next = await resendTelegramCode(getIdToken);
+      setStatus(next);
+      showToast(next.codeTypeLabel ? `Code resent via ${next.codeTypeLabel}` : 'Verification code resent');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not resend code. Try QR Code sign-in instead.');
     } finally {
       setAuthBusy(false);
     }
@@ -453,12 +701,16 @@ export function TelegramView() {
     }
   };
 
-  const handleCancelAuth = async () => {
+  const handleCancelAuth = async (switchToQr = false) => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       const next = await cancelTelegramAuth(getIdToken);
+      setQrDataUrl(null);
       setStatus(next);
+      if (switchToQr) {
+        setLoginMethod('qr');
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -498,6 +750,18 @@ export function TelegramView() {
     }
   };
 
+  // Voice note timer
+  useEffect(() => {
+    if (!recordingVoice) {
+      setRecordingSec(0);
+      return;
+    }
+    const iv = window.setInterval(() => {
+      setRecordingSec(Math.max(0, Math.floor((Date.now() - recordingStartRef.current) / 1000)));
+    }, 500);
+    return () => window.clearInterval(iv);
+  }, [recordingVoice]);
+
   // Messaging handlers
   const handleSendOrEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -513,10 +777,17 @@ export function TelegramView() {
         setEditingMsg(null);
         setDraft('');
       } else {
-        const sent = await sendTelegramMessage(getIdToken, activePeer.peerId, text, replyTo?.id);
+        const sent = await sendTelegramMessage(
+          getIdToken,
+          activePeer.peerId,
+          text,
+          replyTo?.id,
+          activeTopicId ?? undefined
+        );
         setMessages((prev) => [...prev, sent]);
         setReplyTo(null);
         setDraft('');
+        setShowComposerEmojiPicker(false);
         window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
         void loadDialogs(true);
       }
@@ -549,6 +820,7 @@ export function TelegramView() {
         base64Data,
         caption: draft.trim(),
         replyToMsgId: replyTo?.id,
+        topicId: activeTopicId ?? undefined,
       });
       setMessages((prev) => [...prev, sent]);
       setDraft('');
@@ -559,6 +831,85 @@ export function TelegramView() {
       showToast(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStartVoiceRecord = async () => {
+    if (!activePeer || recordingVoice) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+        ? 'audio/ogg'
+        : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm'
+          : 'audio/mp4';
+      const recorder = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      recordingStartRef.current = Date.now();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const chunks = voiceChunksRef.current;
+        voiceChunksRef.current = [];
+        const durationSec = Math.max(1, Math.round((Date.now() - recordingStartRef.current) / 1000));
+        if (chunks.length === 0 || !activePeerRef.current) return;
+        const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size < 256) return;
+        setSending(true);
+        try {
+          const base64Data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Could not encode voice note.'));
+            reader.readAsDataURL(blob);
+          });
+          const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
+          const sent = await sendTelegramMedia(getIdToken, activePeerRef.current.peerId, {
+            fileName: `voice_${Date.now()}.${ext}`,
+            mimeType,
+            base64Data,
+            replyToMsgId: replyTo?.id,
+            topicId: activeTopicIdRef.current ?? undefined,
+            voiceNote: true,
+            durationSec,
+          });
+          setMessages((prev) => [...prev, sent]);
+          setReplyTo(null);
+          window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+          showToast('Voice message sent');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Could not send voice note');
+        } finally {
+          setSending(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingVoice(true);
+    } catch {
+      showToast('Microphone permission is required to record voice messages.');
+    }
+  };
+
+  const handleStopVoiceRecord = (discard = false) => {
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    setRecordingVoice(false);
+    if (!rec) return;
+    if (discard) {
+      rec.ondataavailable = null;
+      rec.onstop = () => {
+        rec.stream?.getTracks().forEach((t) => t.stop());
+      };
+    }
+    if (rec.state !== 'inactive') {
+      rec.stop();
     }
   };
 
@@ -576,6 +927,7 @@ export function TelegramView() {
   const handleReact = async (msg: TelegramMessageItem, emoji: string) => {
     if (!activePeer) return;
     setReactionTargetId(null);
+    setShowFullReactionPicker(false);
     try {
       await reactTelegramMessage(getIdToken, activePeer.peerId, msg.id, emoji);
       void loadMessages(activePeer, { silent: true });
@@ -583,6 +935,146 @@ export function TelegramView() {
       showToast(err instanceof Error ? err.message : 'Could not react to message');
     }
   };
+
+  const handlePinToggle = async (msg: TelegramMessageItem, unpin: boolean) => {
+    if (!activePeer) return;
+    try {
+      await pinTelegramMessage(getIdToken, activePeer.peerId, msg.id, unpin);
+      showToast(unpin ? 'Message unpinned' : 'Message pinned');
+      void loadChatInfo(activePeer.peerId);
+      void loadMessages(activePeer, { silent: true });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update pinned message');
+    }
+  };
+
+  const handleVotePoll = async (msg: TelegramMessageItem, optionIdx: number) => {
+    if (!activePeer || !msg.poll || msg.poll.closed) return;
+    const currentlyChosen = msg.poll.options.filter((o) => o.chosen).map((o) => o.index);
+    const nextOptions = msg.poll.multipleChoice
+      ? currentlyChosen.includes(optionIdx)
+        ? currentlyChosen.filter((i) => i !== optionIdx)
+        : [...currentlyChosen, optionIdx]
+      : currentlyChosen.includes(optionIdx)
+        ? []
+        : [optionIdx];
+
+    try {
+      const updated = await voteTelegramPoll(getIdToken, activePeer.peerId, msg.id, nextOptions);
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not submit vote');
+    }
+  };
+
+  const handleInChatSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePeer) return;
+    const q = inChatQuery.trim();
+    if (!q) {
+      setInChatResults(null);
+      return;
+    }
+    setInChatSearching(true);
+    try {
+      const hits = await searchTelegramChatMessages(
+        getIdToken,
+        activePeer.peerId,
+        q,
+        30,
+        activeTopicId ?? undefined
+      );
+      setInChatResults(hits);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setInChatSearching(false);
+    }
+  };
+
+  const handleSelectTopic = (topicId: number | null) => {
+    setActiveTopicId(topicId);
+    if (activePeer) {
+      void loadMessages(activePeer, { topicId });
+    }
+  };
+
+  const handleToggleMute = async () => {
+    if (!activePeer) return;
+    const currentMuted = chatInfo?.muted ?? activePeer.muted;
+    try {
+      const nextMuted = await toggleTelegramMuteChat(getIdToken, activePeer.peerId, !currentMuted);
+      setChatInfo((prev) => (prev ? { ...prev, muted: nextMuted } : prev));
+      setDialogs((prev) =>
+        prev.map((d) => (d.peerId === activePeer.peerId ? { ...d, muted: nextMuted } : d))
+      );
+      setActivePeer((prev) => (prev ? { ...prev, muted: nextMuted } : prev));
+      showToast(nextMuted ? 'Chat muted' : 'Notifications unmuted');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update mute setting');
+    }
+  };
+
+  const handleSendGif = async (gif: TelegramSavedGif) => {
+    if (!activePeer) return;
+    setShowComposerEmojiPicker(false);
+    setSending(true);
+    try {
+      const sent = await sendTelegramSavedGif(getIdToken, {
+        peerId: activePeer.peerId,
+        docId: gif.id,
+        accessHash: gif.accessHash,
+        fileReferenceB64: gif.fileReferenceB64,
+        replyToMsgId: replyTo?.id,
+        topicId: activeTopicId ?? undefined,
+      });
+      setMessages((prev) => [...prev, sent]);
+      setReplyTo(null);
+      window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not send GIF');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const jumpToMessage = (msgId: number) => {
+    setHighlightedMsgId(msgId);
+    const el = document.getElementById(`tg-msg-${msgId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      showToast(`Pinned message #${msgId} is earlier in chat history.`);
+    }
+    window.setTimeout(() => setHighlightedMsgId(null), 2200);
+  };
+
+  const selectWallpaper = (id: TelegramWallpaperId) => {
+    setWallpaper(id);
+    setShowWallpaperMenu(false);
+    try {
+      window.localStorage.setItem(TG_WALLPAPER_STORAGE_KEY, id);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const displayedMessages = useMemo(() => {
+    const base = inChatResults ?? messages;
+    if (mediaFilter === 'all') return base;
+    return base.filter((m) => {
+      if (mediaFilter === 'media') {
+        return m.mediaKind === 'photo' || m.mediaKind === 'video' || m.mediaKind === 'gif';
+      }
+      if (mediaFilter === 'files') {
+        return m.mediaKind === 'document' || m.mediaKind === 'voice' || m.mediaKind === 'audio';
+      }
+      if (mediaFilter === 'links') {
+        return /https?:\/\//i.test(m.text || '');
+      }
+      return true;
+    });
+  }, [inChatResults, messages, mediaFilter]);
 
   const filteredDialogs = useMemo(
     () => filterTelegramDialogs(dialogs, folder, searchQuery),
@@ -663,60 +1155,171 @@ export function TelegramView() {
           )}
 
           {step === 'disconnected' && (
-            <form onSubmit={handleSendCode} className="space-y-4" noValidate>
-              <div>
-                <label
-                  htmlFor="tg-phone-input"
-                  className="block text-xs font-extrabold uppercase tracking-wider mb-1.5"
-                  style={{ color: 'var(--mut)' }}
+            <div className="space-y-4">
+              {/* Login Method Switcher: QR Code (Recommended) vs Phone Number */}
+              <div
+                className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl border"
+                style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+              >
+                <button
+                  type="button"
+                  data-testid="telegram-method-qr"
+                  onClick={() => {
+                    setLoginMethod('qr');
+                    setAuthError(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-extrabold transition-colors"
+                  style={{
+                    background: loginMethod === 'qr' ? 'var(--acc)' : 'transparent',
+                    color: loginMethod === 'qr' ? 'var(--acc-ink)' : 'var(--mut)',
+                  }}
                 >
-                  Telegram Phone Number
-                </label>
-                <div className="relative">
-                  <Phone
-                    className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    style={{ color: 'var(--mut)' }}
-                  />
-                  <input
-                    id="tg-phone-input"
-                    data-testid="telegram-phone-input"
-                    type="tel"
-                    placeholder="+20 100 123 4567"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    disabled={authBusy}
-                    className="w-full ps-10 pe-4 py-3 rounded-2xl text-sm font-semibold border outline-none"
-                    style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-                  />
-                </div>
-                <p className="text-xs mt-1.5" style={{ color: 'var(--mut)' }}>
-                  Include your country code. Telegram will send a login code to your official Telegram app or SMS.
-                </p>
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR Code (Fastest)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="telegram-method-phone"
+                  onClick={() => {
+                    setLoginMethod('phone');
+                    setAuthError(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-extrabold transition-colors"
+                  style={{
+                    background: loginMethod === 'phone' ? 'var(--acc)' : 'transparent',
+                    color: loginMethod === 'phone' ? 'var(--acc-ink)' : 'var(--mut)',
+                  }}
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Phone Number</span>
+                </button>
               </div>
 
-              <button
-                type="submit"
-                data-testid="telegram-send-code-btn"
-                disabled={authBusy}
-                className="w-full py-3 rounded-full text-sm font-extrabold text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] hover:opacity-95 transition-opacity disabled:opacity-60"
-              >
-                {authBusy ? 'Sending verification code…' : 'Send Telegram Login Code'}
-              </button>
-            </form>
+              {loginMethod === 'qr' ? (
+                <div data-testid="telegram-qr-panel" className="space-y-4">
+                  <div
+                    className="p-5 rounded-2xl border flex flex-col items-center gap-3 text-center"
+                    style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                  >
+                    {!configured ? (
+                      <p className="text-xs font-semibold py-6" style={{ color: 'var(--mut)' }}>
+                        Add TELEGRAM_API_ID and TELEGRAM_API_HASH in server secrets to generate your login QR code.
+                      </p>
+                    ) : qrLoading && !qrDataUrl ? (
+                      <div className="w-52 h-52 rounded-2xl grid place-items-center bg-white/90 text-slate-700">
+                        <div className="flex flex-col items-center gap-2">
+                          <RefreshCw className="w-6 h-6 animate-spin text-[#229ED9]" />
+                          <span className="text-xs font-bold">Generating QR code…</span>
+                        </div>
+                      </div>
+                    ) : qrDataUrl ? (
+                      <div className="p-3 rounded-2xl bg-white shadow-md">
+                        <img
+                          src={qrDataUrl}
+                          alt="Scan this QR code with your Telegram app to sign in"
+                          className="w-48 h-48 block"
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleStartQr()}
+                        className="px-4 py-2.5 rounded-full text-xs font-extrabold text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9]"
+                      >
+                        Generate Telegram QR Code
+                      </button>
+                    )}
+
+                    <ol className="text-xs text-left space-y-1.5 w-full max-w-xs pt-1" style={{ color: 'var(--mut)' }}>
+                      <li>
+                        <strong style={{ color: 'var(--ink)' }}>1.</strong> Open <strong style={{ color: 'var(--ink)' }}>Telegram</strong> on your phone
+                      </li>
+                      <li>
+                        <strong style={{ color: 'var(--ink)' }}>2.</strong> Go to <strong style={{ color: 'var(--ink)' }}>Settings → Devices → Link Desktop Device</strong>
+                      </li>
+                      <li>
+                        <strong style={{ color: 'var(--ink)' }}>3.</strong> Point your phone camera at this QR code to sign in instantly
+                      </li>
+                    </ol>
+
+                    {configured && qrDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleStartQr()}
+                        disabled={qrLoading}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold border"
+                        style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${qrLoading ? 'animate-spin' : ''}`} />
+                        <span>Refresh QR code</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSendCode} className="space-y-4" noValidate>
+                  <div>
+                    <label
+                      htmlFor="tg-phone-input"
+                      className="block text-xs font-extrabold uppercase tracking-wider mb-1.5"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      Telegram Phone Number
+                    </label>
+                    <div className="relative">
+                      <Phone
+                        className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        style={{ color: 'var(--mut)' }}
+                      />
+                      <input
+                        id="tg-phone-input"
+                        data-testid="telegram-phone-input"
+                        type="tel"
+                        placeholder="+20 100 123 4567"
+                        value={phoneInput}
+                        onChange={(e) => setPhoneInput(e.target.value)}
+                        disabled={authBusy}
+                        className="w-full ps-10 pe-4 py-3 rounded-2xl text-sm font-semibold border outline-none"
+                        style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                      />
+                    </div>
+                    <p className="text-xs mt-1.5 leading-relaxed" style={{ color: 'var(--mut)' }}>
+                      Include your country code. Note: Telegram sends login codes inside the{' '}
+                      <strong style={{ color: 'var(--ink)' }}>&ldquo;Telegram&rdquo;</strong> chat in your Telegram app first rather than SMS.
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    data-testid="telegram-send-code-btn"
+                    disabled={authBusy}
+                    className="w-full py-3 rounded-full text-sm font-extrabold text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] hover:opacity-95 transition-opacity disabled:opacity-60"
+                  >
+                    {authBusy ? 'Sending verification code…' : 'Send Telegram Login Code'}
+                  </button>
+                </form>
+              )}
+            </div>
           )}
 
           {step === 'awaiting_code' && (
             <form onSubmit={handleVerifyCode} className="space-y-4" noValidate>
               <div
-                className="p-3.5 rounded-2xl border text-xs space-y-1"
+                className="p-4 rounded-2xl border text-xs space-y-1.5"
                 style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
               >
-                <p className="font-bold">
-                  Code sent to <span className="tabular-nums">{status?.pendingPhone}</span>
+                <p className="font-extrabold">
+                  Code requested for <span className="tabular-nums">{status?.pendingPhone}</span>
                 </p>
                 {status?.codeTypeLabel && (
-                  <p style={{ color: 'var(--mut)' }}>Delivery method: {status.codeTypeLabel}</p>
+                  <p className="font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                    Delivery channel: {status.codeTypeLabel}
+                  </p>
                 )}
+                <p className="leading-relaxed" style={{ color: 'var(--mut)' }}>
+                  {status?.codeDeliveryHint ||
+                    'Open the official "Telegram" chat inside your Telegram app on any logged-in device to find the 5-digit code.'}
+                </p>
               </div>
 
               <div>
@@ -758,12 +1361,44 @@ export function TelegramView() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleCancelAuth()}
+                  onClick={() => void handleCancelAuth(false)}
                   disabled={authBusy}
                   className="px-4 py-3 rounded-full text-xs font-bold border"
                   style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
                 >
                   Change number
+                </button>
+              </div>
+
+              {/* Resend / QR fallback row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="telegram-resend-code-btn"
+                  onClick={() => void handleResendCode()}
+                  disabled={authBusy || resendCooldownSec > 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold border disabled:opacity-50"
+                  style={{ borderColor: 'var(--line)', color: 'var(--ink)' }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>
+                    {resendCooldownSec > 0
+                      ? `Resend available in ${resendCooldownSec}s`
+                      : status?.nextTypeLabel
+                        ? `Resend via ${status.nextTypeLabel}`
+                        : 'Resend code'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCancelAuth(true)}
+                  disabled={authBusy}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-extrabold"
+                  style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Didn&apos;t get code? Use QR Code</span>
                 </button>
               </div>
             </form>
@@ -864,9 +1499,13 @@ export function TelegramView() {
           style={{ borderColor: 'var(--line)' }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#2AABEE] to-[#229ED9] text-white font-extrabold flex items-center justify-center shrink-0">
-              {(account?.fullName || 'T').slice(0, 1).toUpperCase()}
-            </div>
+            <TelegramAvatar
+              accountUid={accountUid}
+              peerId="me"
+              title={account?.fullName || 'Telegram'}
+              size="sm"
+              getToken={getIdToken}
+            />
             <div className="min-w-0">
               <p className="text-sm font-extrabold truncate">{account?.fullName || 'Telegram'}</p>
               <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
@@ -929,6 +1568,7 @@ export function TelegramView() {
                 onClick={() => void handleGlobalSearch()}
                 disabled={searchingGlobal}
                 title="Search all of Telegram"
+                aria-label="Search all of Telegram"
                 className="px-2.5 py-2 rounded-full text-[11px] font-extrabold text-white bg-[#229ED9] shrink-0"
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -992,9 +1632,14 @@ export function TelegramView() {
                   }}
                   className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-start hover:bg-[var(--soft)]"
                 >
-                  <div className="w-9 h-9 rounded-full bg-[#229ED9]/20 text-[#229ED9] font-extrabold text-xs grid place-items-center shrink-0">
-                    {res.title.slice(0, 1).toUpperCase()}
-                  </div>
+                  <TelegramAvatar
+                    accountUid={accountUid}
+                    peerId={res.peerId}
+                    title={res.title}
+                    type={res.type}
+                    size="sm"
+                    getToken={getIdToken}
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-extrabold truncate">{res.title}</p>
                     <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
@@ -1026,26 +1671,15 @@ export function TelegramView() {
                     background: selected ? 'var(--soft)' : 'transparent',
                   }}
                 >
-                  <div
-                    className="w-11 h-11 rounded-full flex items-center justify-center font-extrabold text-sm shrink-0 text-white"
-                    style={{
-                      background: d.isSavedMessages
-                        ? 'linear-gradient(135deg, #2AABEE, #229ED9)'
-                        : d.type === 'channel'
-                          ? 'linear-gradient(135deg, #6366f1, #4f46e5)'
-                          : d.type === 'group'
-                            ? 'linear-gradient(135deg, #10b981, #059669)'
-                            : 'linear-gradient(135deg, #0ea5e9, #0284c7)',
-                    }}
-                  >
-                    {d.isSavedMessages ? (
-                      <Bookmark className="w-5 h-5" />
-                    ) : d.type === 'group' ? (
-                      <Users className="w-5 h-5" />
-                    ) : (
-                      d.title.slice(0, 1).toUpperCase()
-                    )}
-                  </div>
+                  <TelegramAvatar
+                    accountUid={accountUid}
+                    peerId={d.peerId}
+                    title={d.title}
+                    type={d.type}
+                    isSavedMessages={d.isSavedMessages}
+                    size="md"
+                    getToken={getIdToken}
+                  />
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
@@ -1079,297 +1713,926 @@ export function TelegramView() {
         </div>
       </aside>
 
-      {/* Right Column: Active Telegram Thread */}
+      {/* Right Column: Active Telegram Thread + Info Drawer */}
       <section
-        className={`surface-card flex flex-col min-h-0 overflow-hidden ${
+        className={`surface-card flex min-h-0 overflow-hidden ${
           mobileShowThread ? 'flex flex-1' : 'hidden lg:flex'
         }`}
       >
-        {!activePeer ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-            <MessageCircle className="w-12 h-12 text-[#229ED9] opacity-80" />
-            <p className="text-base font-extrabold">Select a Telegram chat</p>
-            <p className="text-xs max-w-xs" style={{ color: 'var(--mut)' }}>
-              Pick any conversation, group, channel, or Saved Messages on the left to start chatting.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Thread Header */}
-            <header
-              className="px-4 py-3 border-b flex items-center justify-between gap-3 shrink-0"
-              style={{ borderColor: 'var(--line)' }}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex-1 min-w-0 flex flex-col min-h-0 relative">
+          {!activePeer ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+              <MessageCircle className="w-12 h-12 text-[#229ED9] opacity-80" />
+              <p className="text-base font-extrabold">Select a Telegram chat</p>
+              <p className="text-xs max-w-xs" style={{ color: 'var(--mut)' }}>
+                Pick any conversation, group, channel, or Saved Messages on the left to start chatting.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Thread Header */}
+              <header
+                className="px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0 relative"
+                style={{ borderColor: 'var(--line)' }}
+              >
                 <button
                   type="button"
-                  onClick={() => setMobileShowThread(false)}
-                  aria-label="Back to chats"
-                  className="lg:hidden w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                  onClick={() => setShowInfoDrawer((v) => !v)}
+                  className="flex items-center gap-2.5 min-w-0 text-start hover:opacity-90"
                 >
-                  <ArrowLeft className="w-4 h-4" />
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMobileShowThread(false);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Back to chats"
+                    className="lg:hidden w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </span>
+                  <TelegramAvatar
+                    accountUid={accountUid}
+                    peerId={activePeer.peerId}
+                    title={activePeer.title}
+                    type={activePeer.type}
+                    isSavedMessages={activePeer.isSavedMessages}
+                    size="sm"
+                    getToken={getIdToken}
+                  />
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-extrabold truncate flex items-center gap-1.5">
+                      <span>{activePeer.title}</span>
+                      {(chatInfo?.muted ?? activePeer.muted) && (
+                        <VolumeX className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                      )}
+                    </h2>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
+                      {activePeer.username ? `@${activePeer.username}` : activePeer.type}
+                      {(chatInfo?.membersCount ?? activePeer.membersCount)
+                        ? ` · ${(chatInfo?.membersCount ?? activePeer.membersCount)!.toLocaleString()} members`
+                        : ''}
+                    </p>
+                  </div>
                 </button>
-                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#2AABEE] to-[#229ED9] text-white font-extrabold text-sm grid place-items-center shrink-0">
-                  {activePeer.isSavedMessages ? <Bookmark className="w-4 h-4" /> : activePeer.title.slice(0, 1).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm sm:text-base font-extrabold truncate">{activePeer.title}</h2>
-                  <p className="text-[11px] truncate" style={{ color: 'var(--mut)' }}>
-                    {activePeer.username ? `@${activePeer.username}` : activePeer.type}
-                    {activePeer.membersCount ? ` · ${activePeer.membersCount.toLocaleString()} members` : ''}
-                  </p>
-                </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={() => void loadMessages(activePeer)}
-                aria-label="Reload messages"
-                className="w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
-              >
-                <RefreshCw className={`w-4 h-4 ${messagesLoading ? 'animate-spin' : ''}`} />
-              </button>
-            </header>
-
-            {/* Messages Scroll Area */}
-            <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5">
-              {messages.length >= 20 && (
-                <div className="text-center pb-2">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    disabled={loadingOlder}
                     onClick={() => {
-                      const oldest = messages[0];
-                      if (oldest) void loadMessages(activePeer, { offsetId: oldest.id });
+                      setInChatSearchOpen((v) => !v);
+                      if (inChatSearchOpen) {
+                        setInChatResults(null);
+                        setInChatQuery('');
+                      }
                     }}
-                    className="px-3.5 py-1.5 rounded-full text-xs font-bold border"
-                    style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--mut)' }}
+                    aria-label="Search in chat"
+                    title="Search messages"
+                    className="w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                    style={{ color: inChatSearchOpen ? '#229ED9' : 'var(--mut)' }}
                   >
-                    {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+                    <Search className="w-4 h-4" />
                   </button>
-                </div>
-              )}
 
-              {messagesLoading && messages.length === 0 ? (
-                <div className="py-12 text-center text-xs font-semibold" style={{ color: 'var(--mut)' }}>
-                  Loading messages…
-                </div>
-              ) : messages.length === 0 ? (
-                <div className="py-12 text-center text-xs font-semibold" style={{ color: 'var(--mut)' }}>
-                  No messages in this chat yet. Send one below!
-                </div>
-              ) : (
-                messages.map((m) => (
-                  <div key={m.id} className={`flex flex-col ${m.out ? 'items-end' : 'items-start'} group`}>
-                    <div
-                      className="max-w-[85%] sm:max-w-[74%] rounded-[20px] px-3.5 py-2.5 border relative"
-                      style={{
-                        background: m.out ? 'rgba(34, 158, 217, 0.18)' : 'var(--hero)',
-                        borderColor: m.out ? 'rgba(34, 158, 217, 0.35)' : 'var(--line)',
-                        color: 'var(--ink)',
-                      }}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowWallpaperMenu((v) => !v)}
+                      aria-label="Chat wallpaper"
+                      title="Chat wallpaper"
+                      className="w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                      style={{ color: 'var(--mut)' }}
                     >
-                      {!m.out && activePeer.type !== 'user' && (
-                        <p className="text-[11px] font-extrabold text-[#229ED9] mb-0.5">{m.senderName}</p>
-                      )}
-
-                      {m.forwardFromName && (
-                        <p className="text-[11px] font-semibold italic mb-1" style={{ color: 'var(--mut)' }}>
-                          Forwarded from {m.forwardFromName}
-                        </p>
-                      )}
-
-                      {m.replyToMsgId && (
-                        <div
-                          className="mb-1.5 ps-2.5 border-s-2 border-[#229ED9] text-[11px] line-clamp-1"
-                          style={{ color: 'var(--mut)' }}
-                        >
-                          {m.replyPreviewText || `Reply to message #${m.replyToMsgId}`}
-                        </div>
-                      )}
-
-                      <TelegramMediaAttachment peerId={activePeer.peerId} message={m} getToken={getIdToken} />
-
-                      {m.text && (
-                        <p className="text-sm leading-relaxed">
-                          <SafeTelegramText text={m.text} />
-                        </p>
-                      )}
-
-                      {m.reactions.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1.5">
-                          {m.reactions.map((r) => (
-                            <button
-                              key={r.emoji}
-                              type="button"
-                              onClick={() => void handleReact(m, r.chosen ? '' : r.emoji)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
-                              style={{
-                                background: r.chosen ? 'rgba(34, 158, 217, 0.25)' : 'var(--wall)',
-                                borderColor: r.chosen ? '#229ED9' : 'var(--line)',
-                              }}
-                            >
-                              <span>{r.emoji}</span>
-                              <span className="tabular-nums">{r.count}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px]" style={{ color: 'var(--mut)' }}>
-                        {m.edited && <span>edited</span>}
-                        <span className="tabular-nums">{formatTelegramTime(m.date)}</span>
-                        {m.out && <CheckCheck className="w-3 h-3 text-[#229ED9]" />}
-                      </div>
-                    </div>
-
-                    {/* Hover Quick Actions */}
-                    <div className="flex items-center gap-1 mt-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(m);
-                          setEditingMsg(null);
-                        }}
-                        aria-label="Reply to message"
-                        className="p-1 rounded-full hover:bg-[var(--soft)]"
-                        style={{ color: 'var(--mut)' }}
-                      >
-                        <Reply className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReactionTargetId((prev) => (prev === m.id ? null : m.id))}
-                        aria-label="React to message"
-                        className="px-1.5 py-0.5 rounded-full text-[11px] hover:bg-[var(--soft)]"
-                        style={{ color: 'var(--mut)' }}
-                      >
-                        +😀
-                      </button>
-                      {m.out && m.text && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingMsg(m);
-                            setReplyTo(null);
-                            setDraft(m.text);
-                          }}
-                          aria-label="Edit message"
-                          className="p-1 rounded-full hover:bg-[var(--soft)]"
-                          style={{ color: 'var(--mut)' }}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteMessage(m)}
-                        aria-label="Delete message"
-                        className="p-1 rounded-full hover:bg-rose-500/15 text-rose-500"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {reactionTargetId === m.id && (
+                      <Palette className="w-4 h-4" />
+                    </button>
+                    {showWallpaperMenu && (
                       <div
-                        className="flex items-center gap-1 px-2 py-1 rounded-full border mt-1 shadow-md"
+                        className="absolute end-0 top-10 z-30 w-44 p-1.5 rounded-2xl border shadow-xl space-y-1"
                         style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
                       >
-                        {TG_QUICK_REACTIONS.map((emoji) => (
+                        {(Object.keys(TG_WALLPAPER_STYLES) as TelegramWallpaperId[]).map((id) => (
                           <button
-                            key={emoji}
+                            key={id}
                             type="button"
-                            onClick={() => void handleReact(m, emoji)}
-                            className="w-7 h-7 rounded-full hover:scale-125 transition-transform text-sm"
+                            onClick={() => selectWallpaper(id)}
+                            className="w-full text-start px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between hover:bg-[var(--soft)]"
                           >
-                            {emoji}
+                            <span>{TG_WALLPAPER_STYLES[id].label}</span>
+                            {wallpaper === id && <Check className="w-3.5 h-3.5 text-[#229ED9]" />}
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
-                ))
-              )}
-              <div ref={messagesEndRef} />
-            </div>
 
-            {/* Reply / Edit Banner */}
-            {(replyTo || editingMsg) && (
-              <div
-                className="px-4 py-2 border-t flex items-center justify-between gap-2 text-xs"
-                style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-              >
-                <div className="min-w-0">
-                  <p className="font-extrabold text-[#229ED9]">
-                    {editingMsg ? 'Editing message' : `Replying to ${replyTo?.senderName}`}
-                  </p>
-                  <p className="truncate" style={{ color: 'var(--mut)' }}>
-                    {(editingMsg || replyTo)?.text || (editingMsg || replyTo)?.mediaFileName || 'Media message'}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowInfoDrawer((v) => !v)}
+                    aria-label="Toggle chat info"
+                    title="Chat info & shared media"
+                    className="w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                    style={{ color: showInfoDrawer ? '#229ED9' : 'var(--mut)' }}
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void loadMessages(activePeer)}
+                    aria-label="Reload messages"
+                    className="w-8 h-8 rounded-full grid place-items-center hover:bg-[var(--soft)]"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${messagesLoading ? 'animate-spin' : ''}`} />
+                  </button>
                 </div>
+              </header>
+
+              {/* In-Chat Search Bar */}
+              {inChatSearchOpen && (
+                <form
+                  onSubmit={(e) => void handleInChatSearch(e)}
+                  className="px-4 py-2 border-b flex items-center gap-2 shrink-0"
+                  style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                >
+                  <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--mut)' }} />
+                  <input
+                    type="search"
+                    value={inChatQuery}
+                    onChange={(e) => {
+                      setInChatQuery(e.target.value);
+                      if (!e.target.value.trim()) setInChatResults(null);
+                    }}
+                    placeholder="Search messages in this chat…"
+                    className="flex-1 bg-transparent text-xs font-semibold outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={inChatSearching}
+                    className="px-3 py-1 rounded-full text-[11px] font-extrabold text-white bg-[#229ED9]"
+                  >
+                    {inChatSearching ? 'Searching…' : 'Find'}
+                  </button>
+                  {inChatResults && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInChatResults(null);
+                        setInChatQuery('');
+                      }}
+                      className="text-[11px] font-bold"
+                      style={{ color: 'var(--mut)' }}
+                    >
+                      Reset ({inChatResults.length})
+                    </button>
+                  )}
+                </form>
+              )}
+
+              {/* Forum Topics Strip (like Telegram supergroup topics) */}
+              {chatInfo?.isForum && chatInfo.topics.length > 0 && (
+                <div
+                  className="px-3 py-2 border-b flex items-center gap-1.5 overflow-x-auto shrink-0"
+                  style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTopic(null)}
+                    className="px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap"
+                    style={{
+                      background: activeTopicId === null ? '#229ED9' : 'var(--wall)',
+                      color: activeTopicId === null ? '#fff' : 'var(--ink)',
+                    }}
+                  >
+                    # All Topics
+                  </button>
+                  {chatInfo.topics.map((topic) => (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => handleSelectTopic(topic.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap border"
+                      style={{
+                        background: activeTopicId === topic.id ? '#229ED9' : 'var(--wall)',
+                        borderColor: activeTopicId === topic.id ? '#229ED9' : 'var(--line)',
+                        color: activeTopicId === topic.id ? '#fff' : 'var(--ink)',
+                      }}
+                    >
+                      <span>{topic.title}</span>
+                      {topic.unreadCount > 0 && (
+                        <span className="px-1.5 rounded-full text-[10px] bg-black/20 tabular-nums">
+                          {topic.unreadCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Pinned Message Banner */}
+              {chatInfo?.pinnedMessage && (
+                <div
+                  className="px-4 py-2 border-b flex items-center justify-between gap-3 shrink-0"
+                  style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => jumpToMessage(chatInfo.pinnedMessage!.id)}
+                    className="flex items-center gap-2.5 min-w-0 text-start flex-1"
+                  >
+                    <Pin className="w-3.5 h-3.5 text-[#229ED9] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-extrabold text-[#229ED9]">
+                        Pinned Message #{chatInfo.pinnedMessage.id}
+                      </p>
+                      <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
+                        {chatInfo.pinnedMessage.text}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void pinTelegramMessage(getIdToken, activePeer.peerId, chatInfo.pinnedMessage!.id, true)
+                        .then(() => {
+                          showToast('Message unpinned');
+                          void loadChatInfo(activePeer.peerId);
+                        })
+                        .catch((err) => showToast(err instanceof Error ? err.message : 'Could not unpin'))
+                    }
+                    aria-label="Unpin message"
+                    title="Unpin"
+                    className="p-1 rounded-full hover:bg-[var(--soft)] shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Messages Scroll Area with Telegram Wallpaper */}
+              <div
+                ref={messagesScrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+                  setShowScrollBottom(!nearBottom);
+                }}
+                className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5 relative"
+                style={TG_WALLPAPER_STYLES[wallpaper].style}
+              >
+                {!inChatResults && messages.length >= 20 && (
+                  <div className="text-center pb-2">
+                    <button
+                      type="button"
+                      disabled={loadingOlder}
+                      onClick={() => {
+                        const oldest = messages[0];
+                        if (oldest) void loadMessages(activePeer, { offsetId: oldest.id });
+                      }}
+                      className="px-3.5 py-1.5 rounded-full text-xs font-bold border"
+                      style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--mut)' }}
+                    >
+                      {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+                    </button>
+                  </div>
+                )}
+
+                {messagesLoading && displayedMessages.length === 0 ? (
+                  <div className="py-12 text-center text-xs font-semibold" style={{ color: 'var(--mut)' }}>
+                    Loading messages…
+                  </div>
+                ) : displayedMessages.length === 0 ? (
+                  <div className="py-12 text-center text-xs font-semibold" style={{ color: 'var(--mut)' }}>
+                    {inChatResults ? 'No messages matched your search.' : 'No messages in this chat yet. Send one below!'}
+                  </div>
+                ) : (
+                  displayedMessages.map((m) => (
+                    <div
+                      id={`tg-msg-${m.id}`}
+                      key={m.id}
+                      className={`flex flex-col ${m.out ? 'items-end' : 'items-start'} group transition-all ${
+                        highlightedMsgId === m.id ? 'ring-2 ring-[#229ED9] rounded-2xl p-1' : ''
+                      }`}
+                    >
+                      <div className={`flex items-end gap-2 max-w-[92%] sm:max-w-[78%] ${m.out ? 'flex-row-reverse' : 'flex-row'}`}>
+                        {!m.out && activePeer.type !== 'user' && (
+                          <TelegramAvatar
+                            accountUid={accountUid}
+                            peerId={m.senderId}
+                            title={m.senderName}
+                            size="xs"
+                            getToken={getIdToken}
+                          />
+                        )}
+
+                        <div
+                          className="min-w-0 rounded-[20px] px-3.5 py-2.5 border relative"
+                          style={{
+                            background: m.out ? 'rgba(34, 158, 217, 0.20)' : 'var(--hero)',
+                            borderColor: m.out ? 'rgba(34, 158, 217, 0.38)' : 'var(--line)',
+                            color: 'var(--ink)',
+                          }}
+                        >
+                          {!m.out && activePeer.type !== 'user' && (
+                            <p className="text-[11px] font-extrabold text-[#229ED9] mb-0.5">{m.senderName}</p>
+                          )}
+
+                          {m.forwardFromName && (
+                            <p className="text-[11px] font-semibold italic mb-1" style={{ color: 'var(--mut)' }}>
+                              Forwarded from {m.forwardFromName}
+                            </p>
+                          )}
+
+                          {m.replyToMsgId && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToMessage(m.replyToMsgId!)}
+                              className="mb-1.5 ps-2.5 border-s-2 border-[#229ED9] text-[11px] line-clamp-1 text-start block"
+                              style={{ color: 'var(--mut)' }}
+                            >
+                              {m.replyPreviewText || `Reply to message #${m.replyToMsgId}`}
+                            </button>
+                          )}
+
+                          <TelegramMediaAttachment peerId={activePeer.peerId} message={m} getToken={getIdToken} />
+
+                          {/* Interactive Poll Card */}
+                          {m.poll && (
+                            <div className="my-1 min-w-[230px] sm:min-w-[270px] space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="text-sm font-extrabold">{m.poll.question}</p>
+                                <span
+                                  className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0"
+                                  style={{ background: 'var(--wall)', color: 'var(--mut)' }}
+                                >
+                                  {m.poll.quiz ? 'Quiz' : m.poll.anonymous ? 'Anonymous Poll' : 'Poll'}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {m.poll.options.map((opt) => {
+                                  const pct =
+                                    m.poll!.totalVoters > 0
+                                      ? Math.round((opt.voters / m.poll!.totalVoters) * 100)
+                                      : 0;
+                                  return (
+                                    <button
+                                      key={opt.optionKey || opt.index}
+                                      type="button"
+                                      disabled={m.poll!.closed}
+                                      onClick={() => void handleVotePoll(m, opt.index)}
+                                      className="w-full text-start px-3 py-2 rounded-xl border relative overflow-hidden transition-colors"
+                                      style={{
+                                        borderColor: opt.chosen ? '#229ED9' : 'var(--line)',
+                                        background: 'var(--wall)',
+                                      }}
+                                    >
+                                      <div
+                                        className="absolute inset-y-0 start-0 transition-all"
+                                        style={{
+                                          width: `${pct}%`,
+                                          background: opt.chosen
+                                            ? 'rgba(34, 158, 217, 0.25)'
+                                            : 'rgba(148, 163, 184, 0.16)',
+                                        }}
+                                      />
+                                      <div className="relative flex items-center justify-between gap-2 text-xs font-bold">
+                                        <span className="flex items-center gap-1.5">
+                                          {opt.chosen && <Check className="w-3.5 h-3.5 text-[#229ED9]" />}
+                                          <span>{opt.text}</span>
+                                        </span>
+                                        {m.poll!.totalVoters > 0 && (
+                                          <span className="tabular-nums text-[11px]" style={{ color: 'var(--mut)' }}>
+                                            {pct}%
+                                          </span>
+                                        )}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <p className="text-[11px] tabular-nums" style={{ color: 'var(--mut)' }}>
+                                {m.poll.totalVoters} {m.poll.totalVoters === 1 ? 'vote' : 'votes'}
+                                {m.poll.closed ? ' · Closed' : ''}
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Geo Location Card */}
+                          {m.geo && (
+                            <a
+                              href={`https://maps.google.com/?q=${encodeURIComponent(`${m.geo.latitude},${m.geo.longitude}`)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="my-1 flex items-center gap-2.5 px-3 py-2.5 rounded-2xl border hover:opacity-90"
+                              style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                            >
+                              <div className="w-9 h-9 rounded-xl bg-[#229ED9]/20 text-[#229ED9] grid place-items-center shrink-0">
+                                <MapPin className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold truncate">{m.geo.title || 'Shared Location'}</p>
+                                <p className="text-[11px] tabular-nums" style={{ color: 'var(--mut)' }}>
+                                  {m.geo.latitude.toFixed(5)}, {m.geo.longitude.toFixed(5)} · Open Map
+                                </p>
+                              </div>
+                            </a>
+                          )}
+
+                          {m.text && (
+                            <p className="text-sm leading-relaxed">
+                              <SafeTelegramText text={m.text} />
+                            </p>
+                          )}
+
+                          {m.reactions.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {m.reactions.map((r) => (
+                                <button
+                                  key={r.emoji}
+                                  type="button"
+                                  onClick={() => void handleReact(m, r.chosen ? '' : r.emoji)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
+                                  style={{
+                                    background: r.chosen ? 'rgba(34, 158, 217, 0.25)' : 'var(--wall)',
+                                    borderColor: r.chosen ? '#229ED9' : 'var(--line)',
+                                  }}
+                                >
+                                  <span>{r.emoji}</span>
+                                  <span className="tabular-nums">{r.count}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px]" style={{ color: 'var(--mut)' }}>
+                            {m.pinned && <Pin className="w-2.5 h-2.5" />}
+                            {m.edited && <span>edited</span>}
+                            <span className="tabular-nums">{formatTelegramTime(m.date)}</span>
+                            {m.out && <CheckCheck className="w-3 h-3 text-[#229ED9]" />}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Hover Quick Actions */}
+                      <div className="flex items-center gap-1 mt-0.5 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyTo(m);
+                            setEditingMsg(null);
+                          }}
+                          aria-label="Reply to message"
+                          className="p-1 rounded-full hover:bg-[var(--soft)]"
+                          style={{ color: 'var(--mut)' }}
+                        >
+                          <Reply className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForwardMsg(m)}
+                          aria-label="Forward message"
+                          title="Forward"
+                          className="p-1 rounded-full hover:bg-[var(--soft)]"
+                          style={{ color: 'var(--mut)' }}
+                        >
+                          <Forward className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handlePinToggle(m, Boolean(m.pinned))}
+                          aria-label={m.pinned ? 'Unpin message' : 'Pin message'}
+                          title={m.pinned ? 'Unpin' : 'Pin message'}
+                          className="p-1 rounded-full hover:bg-[var(--soft)]"
+                          style={{ color: m.pinned ? '#229ED9' : 'var(--mut)' }}
+                        >
+                          <Pin className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReactionTargetId((prev) => (prev === m.id ? null : m.id));
+                            setShowFullReactionPicker(false);
+                          }}
+                          aria-label="React to message"
+                          className="px-1.5 py-0.5 rounded-full text-[11px] hover:bg-[var(--soft)]"
+                          style={{ color: 'var(--mut)' }}
+                        >
+                          +😀
+                        </button>
+                        {m.out && m.text && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsg(m);
+                              setReplyTo(null);
+                              setDraft(m.text);
+                            }}
+                            aria-label="Edit message"
+                            className="p-1 rounded-full hover:bg-[var(--soft)]"
+                            style={{ color: 'var(--mut)' }}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMessage(m)}
+                          aria-label="Delete message"
+                          className="p-1 rounded-full hover:bg-rose-500/15 text-rose-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Quick Reactions + Unlimited Emoji Picker */}
+                      {reactionTargetId === m.id && (
+                        <div className="mt-1 space-y-1.5 z-20">
+                          <div
+                            className="flex items-center gap-1 px-2 py-1 rounded-full border shadow-md"
+                            style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                          >
+                            {TG_QUICK_REACTIONS.map((emoji) => (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => void handleReact(m, emoji)}
+                                className="w-7 h-7 rounded-full hover:scale-125 transition-transform text-sm"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => setShowFullReactionPicker((v) => !v)}
+                              aria-label="Pick any emoji"
+                              title="Pick any emoji"
+                              className="px-2 h-7 rounded-full text-[11px] font-extrabold bg-[#229ED9]/15 text-[#229ED9]"
+                            >
+                              Any…
+                            </button>
+                          </div>
+
+                          {showFullReactionPicker && (
+                            <TelegramEmojiPicker
+                              mode="reaction"
+                              getToken={getIdToken}
+                              onSelectEmoji={(emoji) => void handleReact(m, emoji)}
+                              onClose={() => {
+                                setShowFullReactionPicker(false);
+                                setReactionTargetId(null);
+                              }}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {showScrollBottom && (
+                <button
+                  type="button"
+                  onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                  aria-label="Jump to latest messages"
+                  className="absolute end-4 bottom-20 z-20 w-10 h-10 rounded-full shadow-lg border grid place-items-center"
+                  style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                >
+                  <ArrowDown className="w-4 h-4" />
+                </button>
+              )}
+
+              {/* Reply / Edit Banner */}
+              {(replyTo || editingMsg) && (
+                <div
+                  className="px-4 py-2 border-t flex items-center justify-between gap-2 text-xs"
+                  style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                >
+                  <div className="min-w-0">
+                    <p className="font-extrabold text-[#229ED9]">
+                      {editingMsg ? 'Editing message' : `Replying to ${replyTo?.senderName}`}
+                    </p>
+                    <p className="truncate" style={{ color: 'var(--mut)' }}>
+                      {(editingMsg || replyTo)?.text || (editingMsg || replyTo)?.mediaFileName || 'Media message'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyTo(null);
+                      setEditingMsg(null);
+                      setDraft('');
+                    }}
+                    aria-label="Cancel reply or edit"
+                    className="p-1 rounded-full hover:bg-[var(--soft)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Composer Emoji / Saved GIF Picker Popover */}
+              {showComposerEmojiPicker && (
+                <div className="absolute bottom-16 start-3 z-30">
+                  <TelegramEmojiPicker
+                    mode="composer"
+                    getToken={getIdToken}
+                    onSelectEmoji={(emoji) => setDraft((prev) => `${prev}${emoji}`)}
+                    onSelectGif={(gif) => void handleSendGif(gif)}
+                    onClose={() => setShowComposerEmojiPicker(false)}
+                  />
+                </div>
+              )}
+
+              {/* Attachment Menu Popover (Gallery/File, Poll, Checklist, Location) */}
+              {showAttachMenu && (
+                <div
+                  className="absolute bottom-16 end-14 z-30 w-48 p-1.5 rounded-2xl border shadow-xl space-y-1"
+                  style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                  >
+                    <Paperclip className="w-4 h-4 text-[#229ED9]" />
+                    <span>Photo or File</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowPollModal(true);
+                    }}
+                    className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                  >
+                    <BarChart3 className="w-4 h-4 text-amber-500" />
+                    <span>Poll / Quiz</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowChecklistModal(true);
+                    }}
+                    className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                  >
+                    <CheckSquare className="w-4 h-4 text-emerald-500" />
+                    <span>Checklist</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowLocationModal(true);
+                    }}
+                    className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                  >
+                    <MapPin className="w-4 h-4 text-rose-500" />
+                    <span>Location</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Message Composer (Telegram-style: Emoji + Input + Attach + Voice/Send) */}
+              <form
+                onSubmit={handleSendOrEdit}
+                className="p-3 border-t flex items-center gap-2 shrink-0"
+                style={{ borderColor: 'var(--line)' }}
+              >
                 <button
                   type="button"
                   onClick={() => {
-                    setReplyTo(null);
-                    setEditingMsg(null);
-                    setDraft('');
+                    setShowComposerEmojiPicker((v) => !v);
+                    setShowAttachMenu(false);
                   }}
-                  aria-label="Cancel reply or edit"
-                  className="p-1 rounded-full hover:bg-[var(--soft)]"
+                  aria-label="Open emoji and GIF picker"
+                  title="Emojis & Saved GIFs"
+                  className="w-10 h-10 rounded-full grid place-items-center border hover:bg-[var(--soft)] shrink-0"
+                  style={{
+                    borderColor: 'var(--line)',
+                    color: showComposerEmojiPicker ? '#229ED9' : 'var(--mut)',
+                  }}
                 >
-                  <X className="w-4 h-4" />
+                  <Smile className="w-4 h-4" />
                 </button>
-              </div>
-            )}
 
-            {/* Message Composer */}
-            <form
-              onSubmit={handleSendOrEdit}
-              className="p-3 border-t flex items-center gap-2 shrink-0"
-              style={{ borderColor: 'var(--line)' }}
-            >
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={sending}
-                aria-label="Attach photo or file"
-                title="Attach photo or file (up to 10 MB)"
-                className="w-10 h-10 rounded-full grid place-items-center border hover:bg-[var(--soft)] shrink-0"
-                style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                hidden
-                onChange={(e) => void handleUploadFile(e)}
-              />
+                {recordingVoice ? (
+                  <div
+                    className="flex-1 px-4 py-2.5 rounded-full border flex items-center justify-between gap-2 text-xs font-extrabold"
+                    style={{ background: 'rgba(225, 29, 72, 0.12)', borderColor: 'rgba(225, 29, 72, 0.35)' }}
+                  >
+                    <span className="flex items-center gap-2 text-rose-500">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+                      Recording voice… {recordingSec}s
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleStopVoiceRecord(true)}
+                      className="text-xs font-bold underline"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder={
+                      editingMsg
+                        ? 'Edit your message…'
+                        : activeTopicId
+                          ? 'Message in topic…'
+                          : `Message ${activePeer.title}…`
+                    }
+                    aria-label="Telegram message input"
+                    disabled={sending}
+                    className="flex-1 min-w-0 px-4 py-2.5 rounded-full text-sm font-medium border outline-none"
+                    style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                  />
+                )}
 
-              <input
-                type="text"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={editingMsg ? 'Edit your message…' : `Message ${activePeer.title}…`}
-                aria-label="Telegram message input"
-                disabled={sending}
-                className="flex-1 min-w-0 px-4 py-2.5 rounded-full text-sm font-medium border outline-none"
-                style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-              />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu((v) => !v);
+                    setShowComposerEmojiPicker(false);
+                  }}
+                  disabled={sending || recordingVoice}
+                  aria-label="Attachments, poll, checklist, location"
+                  title="Attach file, poll, checklist, or location"
+                  className="w-10 h-10 rounded-full grid place-items-center border hover:bg-[var(--soft)] shrink-0"
+                  style={{
+                    borderColor: 'var(--line)',
+                    color: showAttachMenu ? '#229ED9' : 'var(--mut)',
+                  }}
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  hidden
+                  onChange={(e) => void handleUploadFile(e)}
+                />
 
-              <button
-                type="submit"
-                disabled={sending || !draft.trim()}
-                aria-label={editingMsg ? 'Save edited message' : 'Send Telegram message'}
-                className="w-10 h-10 rounded-full grid place-items-center text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] shrink-0 disabled:opacity-50"
-              >
-                {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-              </button>
-            </form>
-          </>
+                {recordingVoice ? (
+                  <button
+                    type="button"
+                    onClick={() => handleStopVoiceRecord(false)}
+                    aria-label="Send voice note"
+                    className="w-10 h-10 rounded-full grid place-items-center text-white bg-rose-500 shrink-0"
+                  >
+                    <Square className="w-4 h-4 fill-current" />
+                  </button>
+                ) : draft.trim() ? (
+                  <button
+                    type="submit"
+                    disabled={sending}
+                    aria-label={editingMsg ? 'Save edited message' : 'Send Telegram message'}
+                    className="w-10 h-10 rounded-full grid place-items-center text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] shrink-0 disabled:opacity-50"
+                  >
+                    {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => void handleStartVoiceRecord()}
+                    aria-label="Record voice message"
+                    title="Record voice message"
+                    className="w-10 h-10 rounded-full grid place-items-center text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] shrink-0 disabled:opacity-50"
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+                )}
+              </form>
+            </>
+          )}
+        </div>
+
+        {/* Slide-over Chat Info & Shared Media Drawer */}
+        {showInfoDrawer && activePeer && (
+          <ChatInfoDrawer
+            accountUid={accountUid}
+            chatInfo={chatInfo}
+            activePeer={activePeer}
+            loading={chatInfoLoading}
+            activeTopicId={activeTopicId}
+            mediaFilter={mediaFilter}
+            onChangeMediaFilter={setMediaFilter}
+            onSelectTopic={handleSelectTopic}
+            onToggleMute={() => void handleToggleMute()}
+            onJumpToMessage={jumpToMessage}
+            onClose={() => setShowInfoDrawer(false)}
+            getToken={getIdToken}
+          />
         )}
       </section>
+
+      {/* Modals */}
+      {showPollModal && activePeer && (
+        <PollCreatorModal
+          busy={sending}
+          onClose={() => setShowPollModal(false)}
+          onSubmit={async (payload) => {
+            setSending(true);
+            try {
+              const sent = await sendTelegramPoll(getIdToken, {
+                peerId: activePeer.peerId,
+                ...payload,
+                replyToMsgId: replyTo?.id,
+                topicId: activeTopicId ?? undefined,
+              });
+              setMessages((prev) => [...prev, sent]);
+              setShowPollModal(false);
+              setReplyTo(null);
+              window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not send poll');
+            } finally {
+              setSending(false);
+            }
+          }}
+        />
+      )}
+
+      {showChecklistModal && activePeer && (
+        <ChecklistCreatorModal
+          busy={sending}
+          onClose={() => setShowChecklistModal(false)}
+          onSubmit={async (formattedText) => {
+            setSending(true);
+            try {
+              const sent = await sendTelegramMessage(
+                getIdToken,
+                activePeer.peerId,
+                formattedText,
+                replyTo?.id,
+                activeTopicId ?? undefined
+              );
+              setMessages((prev) => [...prev, sent]);
+              setShowChecklistModal(false);
+              setReplyTo(null);
+              window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not send checklist');
+            } finally {
+              setSending(false);
+            }
+          }}
+        />
+      )}
+
+      {showLocationModal && activePeer && (
+        <LocationShareModal
+          busy={sending}
+          onClose={() => setShowLocationModal(false)}
+          onSubmit={async (latitude, longitude) => {
+            setSending(true);
+            try {
+              const sent = await sendTelegramLocation(getIdToken, {
+                peerId: activePeer.peerId,
+                latitude,
+                longitude,
+                replyToMsgId: replyTo?.id,
+                topicId: activeTopicId ?? undefined,
+              });
+              setMessages((prev) => [...prev, sent]);
+              setShowLocationModal(false);
+              setReplyTo(null);
+              window.setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not share location');
+            } finally {
+              setSending(false);
+            }
+          }}
+        />
+      )}
+
+      {forwardMsg && activePeer && (
+        <ForwardMessageModal
+          accountUid={accountUid}
+          dialogs={dialogs}
+          getToken={getIdToken}
+          onClose={() => setForwardMsg(null)}
+          onSelectTarget={async (targetPeerId, title) => {
+            try {
+              await forwardTelegramMessages(getIdToken, activePeer.peerId, targetPeerId, [forwardMsg.id]);
+              setForwardMsg(null);
+              showToast(`Forwarded to ${title}`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Forward failed');
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

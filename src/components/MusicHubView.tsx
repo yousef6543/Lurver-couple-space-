@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AudioLines,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Disc3,
-  HardDrive,
   Heart,
   Home,
   Library,
@@ -17,158 +18,181 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Search,
   SkipBack,
   SkipForward,
   Sparkles,
   Trash2,
-  Upload,
   Users,
-  Volume2,
+  Youtube,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useMusicRoom } from '../context/MusicRoomContext';
 import { useAudioRemix } from '../context/AudioRemixContext';
 import { useAppearance } from '../context/AppearanceContext';
 import { useSpace } from '../context/SpaceContext';
-import { formatDuration } from '../utils/musicSyncLogic';
+import { extractYouTubePlaylistId, formatDuration } from '../utils/musicSyncLogic';
 import { describeActiveRemix } from '../utils/audioRemixLogic';
 import {
   formatSleepTimer,
-  parseExternalPlaylistLink,
   type HubTrack,
+  type UserPlaylist,
 } from '../utils/musicLibraryLogic';
+import {
+  fetchLikedSongs,
+  fetchMyPlaylists,
+  fetchPlaylistTracks,
+  type YouTubePlaylistSummary,
+} from '../services/youtubeLibrary';
+import { GoogleIconSvg } from './YouTubeLibraryBrowser';
 import { MusicRoomView } from './MusicRoomView';
+import { StandaloneYouTubeDeck } from './StandaloneYouTubeDeck';
+import { YouTubePlayer } from './YouTubePlayer';
 
 type MusicHubTab = 'home' | 'explore' | 'library' | 'together';
 type ExploreFilter = 'for_you' | 'moods' | 'genres' | 'new_releases';
-type LibraryDetailView = 'overview' | 'liked' | 'local' | 'replay';
+type LibraryDetailView = 'overview' | 'liked' | 'youtube' | 'replay';
 
-interface DiscoveryMix {
+const HOME_MOODS = ['All', 'Chill', 'Acoustic', 'Lo-fi', 'Pop', 'Arabic', 'Indie', 'Focus'] as const;
+
+interface ExploreStation {
   id: string;
   title: string;
   subtitle: string;
   query: string;
   gradient: string;
-  accentHex: string;
   category: ExploreFilter;
 }
 
-const DISCOVERY_MIXES: DiscoveryMix[] = [
+const EXPLORE_STATIONS: ExploreStation[] = [
   {
-    id: 'mix-chill',
+    id: 'st-chill',
     title: 'Midnight Chill',
     subtitle: 'Lo-fi beats & warm synths',
     query: 'lofi chill midnight instrumental mix',
     gradient: 'linear-gradient(135deg, #2b1d4e 0%, #5b2a86 100%)',
-    accentHex: '#a84fd4',
     category: 'moods',
   },
   {
-    id: 'mix-focus',
-    title: 'Deep Focus Flow',
-    subtitle: 'Calm ambient piano & rain',
+    id: 'st-focus',
+    title: 'Deep Focus',
+    subtitle: 'Ambient piano & rain',
     query: 'deep focus ambient piano study music',
     gradient: 'linear-gradient(135deg, #13384a 0%, #1d6f85 100%)',
-    accentHex: '#1e9696',
     category: 'moods',
   },
   {
-    id: 'mix-romantic',
+    id: 'st-couple',
     title: 'Couple Evening',
     subtitle: 'Soft acoustic & R&B ballads',
-    query: 'soft acoustic romantic r&b playlist',
+    query: 'soft acoustic romantic r&b songs',
     gradient: 'linear-gradient(135deg, #5a182e 0%, #b82c4e 100%)',
-    accentHex: '#d43f60',
     category: 'for_you',
   },
   {
-    id: 'mix-energy',
+    id: 'st-sunrise',
     title: 'Sunrise Energy',
     subtitle: 'Upbeat indie pop & feel-good',
     query: 'upbeat indie pop feel good morning hits',
     gradient: 'linear-gradient(135deg, #7a3412 0%, #d97706 100%)',
-    accentHex: '#e06b2b',
     category: 'moods',
   },
   {
-    id: 'mix-arabic',
+    id: 'st-arabic',
     title: 'Arabic Acoustics',
-    subtitle: 'Oud, Fairouz & mellow Levant',
-    query: 'arabic chill oud acoustic relaxing music',
+    subtitle: 'Oud, Fairouz & Levant classics',
+    query: 'arabic chill oud acoustic music',
     gradient: 'linear-gradient(135deg, #0e4a3d 0%, #1f8a6e 100%)',
-    accentHex: '#2a9d63',
     category: 'genres',
   },
   {
-    id: 'mix-jazz',
+    id: 'st-jazz',
     title: 'Rainy Café Jazz',
-    subtitle: 'Smooth saxophone & Rhodes',
+    subtitle: 'Smooth saxophone & piano',
     query: 'rainy night smooth jazz cafe piano',
     gradient: 'linear-gradient(135deg, #2f2546 0%, #5a4887 100%)',
-    accentHex: '#6356d9',
     category: 'genres',
   },
   {
-    id: 'mix-hits',
+    id: 'st-hits',
     title: "Today's Global Hits",
-    subtitle: 'Fresh chart-toppers right now',
+    subtitle: 'Fresh chart-toppers on YouTube Music',
     query: 'top global pop hits official audio 2026',
     gradient: 'linear-gradient(135deg, #6b1d45 0%, #c93b82 100%)',
-    accentHex: '#d94892',
     category: 'new_releases',
   },
   {
-    id: 'mix-drive',
+    id: 'st-drive',
     title: 'Late Night Drive',
     subtitle: 'Synthwave & atmospheric R&B',
     query: 'late night drive synthwave chill r&b',
     gradient: 'linear-gradient(135deg, #162447 0%, #1f4068 100%)',
-    accentHex: '#3474d4',
     category: 'for_you',
   },
   {
-    id: 'mix-nasheed',
-    title: 'Peaceful Reflections',
-    subtitle: 'Calm vocal & gentle acoustics',
-    query: 'peaceful calming acoustic instrumental reflections',
+    id: 'st-new',
+    title: 'Fresh Releases',
+    subtitle: 'New music videos & official audio',
+    query: 'new music releases official audio this week',
     gradient: 'linear-gradient(135deg, #1f3b2c 0%, #3d6b52 100%)',
-    accentHex: '#2a9d63',
     category: 'new_releases',
   },
 ];
 
+interface RawServerYouTubeItem {
+  videoId: string;
+  title: string;
+  channelTitle?: string;
+  thumbnail?: string;
+  durationSec?: number;
+}
+
+function mapServerItemsToHubTracks(items: RawServerYouTubeItem[]): HubTrack[] {
+  return items
+    .filter((it) => Boolean(it && it.videoId))
+    .map((item) => ({
+      id: `yt_${item.videoId}`,
+      videoId: item.videoId,
+      title: item.title || 'YouTube Track',
+      artist: item.channelTitle || 'YouTube Music',
+      thumbnail: item.thumbnail || `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg`,
+      durationSec: Number(item.durationSec) || 0,
+    }));
+}
+
 export function MusicHubView() {
+  const { getIdToken, youtubeAccessToken, connectYouTubeLibrary, clearYouTubeAccessToken } = useAuth();
   const { showToast } = useSpace();
-  const { openAppearanceStudio, settings: appSettings } = useAppearance();
+  const { openAppearanceStudio } = useAppearance();
   const {
     activeRoom,
     playback,
     queue,
     currentSec,
     durationSec,
+    getServerNow,
     handlePlayPause,
     handleSkipNext,
     handleSkipPrev,
     handleSeekCommit,
+    handleUserPlay,
+    handleUserPause,
+    handleTrackEnded,
+    handleProgressTick,
     handleAddToQueue,
   } = useMusicRoom();
   const {
     remix,
     remixActive,
     setRemixModalOpen,
-    localTracks,
-    activeLocalTrack,
-    localIsPlaying,
-    localCurrentSec,
-    localDurationSec,
-    localVolume,
-    setLocalVolume,
-    importLocalAudioFiles,
-    toggleLocalPlayPause,
-    seekLocalTrack,
     playHubTrack,
     standaloneTrack,
+    standaloneQueue,
+    setStandaloneQueue,
+    playStandaloneNext,
+    playStandalonePrev,
     library,
     stats,
     isLiked,
@@ -180,61 +204,215 @@ export function MusicHubView() {
   } = useAudioRemix();
 
   const [hubTab, setHubTab] = useState<MusicHubTab>('home');
+  const [homeMood, setHomeMood] = useState<(typeof HOME_MOODS)[number]>('All');
   const [exploreFilter, setExploreFilter] = useState<ExploreFilter>('for_you');
   const [libraryView, setLibraryView] = useState<LibraryDetailView>('overview');
 
-  // Search state (real YouTube search endpoint)
+  // Live YouTube / YouTube Music feeds
+  const [homeTracks, setHomeTracks] = useState<HubTrack[]>([]);
+  const [homeLoading, setHomeLoading] = useState(true);
+  const [homeError, setHomeError] = useState<string | null>(null);
+
+  const [exploreTracks, setExploreTracks] = useState<HubTrack[]>([]);
+  const [exploreLoading, setExploreLoading] = useState(false);
+  const [exploreError, setExploreError] = useState<string | null>(null);
+
+  // Live YouTube search state
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState<'youtube-music' | 'youtube'>('youtube-music');
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchResults, setSearchResults] = useState<HubTrack[]>([]);
   const [searchLabel, setSearchLabel] = useState<string | null>(null);
 
-  // New playlist & import link inline controls
+  // Connected personal YouTube Account Library state (via Google OAuth)
+  const [ytConnecting, setYtConnecting] = useState(false);
+  const [ytLikedTracks, setYtLikedTracks] = useState<HubTrack[]>([]);
+  const [ytPlaylists, setYtPlaylists] = useState<YouTubePlaylistSummary[]>([]);
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytOpenedPlaylist, setYtOpenedPlaylist] = useState<{ title: string; tracks: HubTrack[] } | null>(null);
+
+  // Playlist creation & YouTube URL import state
   const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [importLinkOpen, setImportLinkOpen] = useState(false);
   const [importLinkValue, setImportLinkValue] = useState('');
+  const [importingPlaylist, setImportingPlaylist] = useState(false);
+  const [expandedPlaylistId, setExpandedPlaylistId] = useState<string | null>(null);
+
+  // Standalone sequential timer menu state (queue synced in AudioRemixContext)
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
-  const localAudioInputRef = useRef<HTMLInputElement | null>(null);
+  // Helper: authenticated fetch against our YouTube server routes
+  const ytApiFetch = useCallback(
+    async <T,>(url: string): Promise<T> => {
+      const token = await getIdToken();
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(url, { headers });
+      const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+      if (!res.ok) {
+        throw new Error(data?.error || `YouTube request failed (${res.status})`);
+      }
+      return data;
+    },
+    [getIdToken]
+  );
 
-  // Run live YouTube search via existing /api/music/youtube/search backend
+  // Auto-load real YouTube Music Home feed whenever mood changes
+  const loadHomeFeed = useCallback(
+    async (mood: (typeof HOME_MOODS)[number]) => {
+      setHomeLoading(true);
+      setHomeError(null);
+      try {
+        const data = await ytApiFetch<{ items?: RawServerYouTubeItem[] }>(
+          `/api/youtube/home?mood=${encodeURIComponent(mood)}`
+        );
+        const mapped = mapServerItemsToHubTracks(data.items || []);
+        setHomeTracks(mapped);
+      } catch (err) {
+        setHomeError(err instanceof Error ? err.message : 'Could not load YouTube Music Home right now.');
+      } finally {
+        setHomeLoading(false);
+      }
+    },
+    [ytApiFetch]
+  );
+
+  useEffect(() => {
+    void loadHomeFeed(homeMood);
+  }, [homeMood, loadHomeFeed]);
+
+  // Auto-load real YouTube Music Explore feed when Explore tab or filter changes
+  const loadExploreFeed = useCallback(
+    async (filter: ExploreFilter) => {
+      setExploreLoading(true);
+      setExploreError(null);
+      try {
+        const data = await ytApiFetch<{ items?: RawServerYouTubeItem[] }>(
+          `/api/youtube/explore?filter=${encodeURIComponent(filter)}`
+        );
+        const mapped = mapServerItemsToHubTracks(data.items || []);
+        setExploreTracks(mapped);
+      } catch (err) {
+        setExploreError(err instanceof Error ? err.message : 'Could not load Explore tracks right now.');
+      } finally {
+        setExploreLoading(false);
+      }
+    },
+    [ytApiFetch]
+  );
+
+  useEffect(() => {
+    if (hubTab === 'explore') {
+      void loadExploreFeed(exploreFilter);
+    }
+  }, [hubTab, exploreFilter, loadExploreFeed]);
+
+  // Load personal YouTube OAuth Library when connected & user opens YouTube drawer
+  const loadPersonalYouTubeLibrary = useCallback(
+    async (token: string) => {
+      setYtLoading(true);
+      try {
+        const [likedRes, plRes] = await Promise.all([
+          fetchLikedSongs(token),
+          fetchMyPlaylists(token),
+        ]);
+        setYtLikedTracks(
+          likedRes.tracks.map((t) => ({
+            id: `yt_${t.videoId}`,
+            videoId: t.videoId,
+            title: t.title,
+            artist: t.channelTitle,
+            thumbnail: t.thumbnail,
+            durationSec: t.durationSec,
+          }))
+        );
+        setYtPlaylists(plRes.playlists);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not load your YouTube Library';
+        if (msg.toLowerCase().includes('expired')) {
+          clearYouTubeAccessToken();
+        }
+        showToast(msg);
+      } finally {
+        setYtLoading(false);
+      }
+    },
+    [clearYouTubeAccessToken, showToast]
+  );
+
+  useEffect(() => {
+    if (hubTab === 'library' && libraryView === 'youtube' && youtubeAccessToken) {
+      void loadPersonalYouTubeLibrary(youtubeAccessToken);
+    }
+  }, [hubTab, libraryView, youtubeAccessToken, loadPersonalYouTubeLibrary]);
+
+  const handleConnectYouTubeAccount = async () => {
+    setYtConnecting(true);
+    try {
+      const token = await connectYouTubeLibrary();
+      if (token) {
+        setLibraryView('youtube');
+        await loadPersonalYouTubeLibrary(token);
+        showToast('Connected your YouTube & YouTube Music library!');
+      }
+    } finally {
+      setYtConnecting(false);
+    }
+  };
+
+  const handleOpenPersonalYouTubePlaylist = async (pl: YouTubePlaylistSummary) => {
+    if (!youtubeAccessToken) return;
+    setYtLoading(true);
+    try {
+      const res = await fetchPlaylistTracks(youtubeAccessToken, pl.id);
+      const tracks: HubTrack[] = res.tracks.map((t) => ({
+        id: `yt_${t.videoId}`,
+        videoId: t.videoId,
+        title: t.title,
+        artist: t.channelTitle,
+        thumbnail: t.thumbnail,
+        durationSec: t.durationSec,
+      }));
+      setYtOpenedPlaylist({ title: pl.title, tracks });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not open YouTube playlist');
+    } finally {
+      setYtLoading(false);
+    }
+  };
+
+  // Play track + update standalone queue for Next / Previous
+  const playTrackFromList = useCallback(
+    (track: HubTrack, list: HubTrack[]) => {
+      if (list.length > 0) {
+        setStandaloneQueue(list);
+      }
+      playHubTrack(track);
+    },
+    [playHubTrack, setStandaloneQueue]
+  );
+
+  // Live YouTube & YouTube Music Search
   const runLiveSearch = async (query: string, label?: string, autoPlayFirst = false) => {
     const trimmed = query.trim();
     if (!trimmed) return;
     setSearchBusy(true);
-    setSearchLabel(label || `Results for “${trimmed}”`);
+    setSearchLabel(label || `YouTube Music results for “${trimmed}”`);
     try {
-      const res = await fetch(`/api/music/youtube/search?q=${encodeURIComponent(trimmed)}`);
-      const data = (await res.json()) as {
-        items?: Array<{
-          videoId: string;
-          title: string;
-          channelTitle?: string;
-          thumbnail?: string;
-          durationSec?: number;
-        }>;
-        error?: string;
-      };
-      if (!res.ok || !Array.isArray(data.items)) {
-        showToast(data.error || 'Could not search YouTube right now');
-        setSearchResults([]);
-        return;
-      }
-      const mapped: HubTrack[] = data.items.map((item) => ({
-        id: `yt_${item.videoId}`,
-        videoId: item.videoId,
-        title: item.title,
-        artist: item.channelTitle || 'YouTube Music',
-        thumbnail: item.thumbnail || '',
-        durationSec: item.durationSec || 0,
-      }));
+      const data = await ytApiFetch<{ items?: RawServerYouTubeItem[] }>(
+        `/api/youtube/search?q=${encodeURIComponent(trimmed)}&source=${encodeURIComponent(searchSource)}`
+      );
+      const mapped = mapServerItemsToHubTracks(data.items || []);
       setSearchResults(mapped);
-      if (autoPlayFirst && mapped.length > 0) {
-        playHubTrack(mapped[0]);
+      if (mapped.length === 0) {
+        showToast('No playable YouTube tracks found for that search.');
+      } else if (autoPlayFirst) {
+        playTrackFromList(mapped[0], mapped);
       }
-    } catch {
-      showToast('Search unavailable — try uploading local audio or joining a Music Room');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not search YouTube right now.');
+      setSearchResults([]);
     } finally {
       setSearchBusy(false);
     }
@@ -253,100 +431,152 @@ export function MusicHubView() {
     setNewPlaylistOpen(false);
   };
 
-  const handleImportLinkSubmit = (e: React.FormEvent) => {
+  // Real YouTube / YouTube Music Playlist URL import (loads REAL tracks via /api/youtube/playlist!)
+  const handleImportYouTubePlaylistSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = parseExternalPlaylistLink(importLinkValue);
-    if (parsed.provider === 'unknown') {
-      showToast('Paste a valid YouTube Music or Spotify playlist link');
+    const raw = importLinkValue.trim();
+    const playlistId = extractYouTubePlaylistId(raw);
+    if (!playlistId) {
+      showToast('Paste a valid YouTube or YouTube Music playlist URL containing list=...');
       return;
     }
-    const label =
-      parsed.provider === 'youtube'
-        ? `YouTube Playlist ${parsed.listId ? `(${parsed.listId.slice(0, 8)})` : ''}`
-        : `Spotify Mix ${parsed.listId ? `(${parsed.listId.slice(0, 8)})` : ''}`;
-    createPlaylist(label.trim(), `Imported from ${parsed.provider}`, [], importLinkValue.trim());
-    setImportLinkValue('');
-    setImportLinkOpen(false);
+    setImportingPlaylist(true);
+    try {
+      const data = await ytApiFetch<{
+        playlist?: { title?: string; channelTitle?: string; description?: string };
+        tracks?: RawServerYouTubeItem[];
+      }>(`/api/youtube/playlist?id=${encodeURIComponent(playlistId)}`);
+      const tracks = mapServerItemsToHubTracks(data.tracks || []);
+      if (tracks.length === 0) {
+        showToast('No public playable tracks were found in that YouTube playlist.');
+        return;
+      }
+      const title = data.playlist?.title || `YouTube Playlist (${playlistId.slice(0, 8)})`;
+      const desc = data.playlist?.channelTitle
+        ? `YouTube · ${data.playlist.channelTitle}`
+        : 'Imported from YouTube Music';
+      createPlaylist(title, desc, tracks, raw);
+      setImportLinkValue('');
+      setImportLinkOpen(false);
+      showToast(`Imported “${title}” with ${tracks.length} YouTube tracks!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not import YouTube playlist.');
+    } finally {
+      setImportingPlaylist(false);
+    }
   };
 
-  // Unified Now Playing model for the right-hand OpenTune deck
-  const nowPlaying = useMemo(() => {
-    if (activeLocalTrack) {
-      return {
-        mode: 'local' as const,
-        track: activeLocalTrack,
-        isPlaying: localIsPlaying,
-        current: localCurrentSec,
-        duration: localDurationSec,
-        qualityBadge: 'Local · Full DSP',
-      };
-    }
-    if (playback.videoId) {
-      return {
-        mode: 'room' as const,
-        track: {
-          id: `yt_${playback.videoId}`,
-          videoId: playback.videoId,
-          title: playback.title || 'Synchronized Track',
-          artist: playback.channelTitle || activeRoom?.name || 'Listen Together',
-          thumbnail: playback.thumbnail || '',
-          durationSec: durationSec || playback.durationSec || 0,
-        } satisfies HubTrack,
-        isPlaying: playback.status === 'playing',
-        current: currentSec,
-        duration: durationSec || playback.durationSec || 0,
-        qualityBadge: activeRoom ? `Synced · ${activeRoom.name}` : 'YouTube Audio',
-      };
-    }
-    if (standaloneTrack) {
-      return {
-        mode: 'standalone' as const,
-        track: standaloneTrack,
-        isPlaying: false,
-        current: 0,
-        duration: standaloneTrack.durationSec,
-        qualityBadge: 'YouTube Preview',
-      };
-    }
-    return null;
-  }, [
-    activeLocalTrack,
-    localIsPlaying,
-    localCurrentSec,
-    localDurationSec,
-    playback,
-    activeRoom,
-    currentSec,
-    durationSec,
-    standaloneTrack,
-  ]);
+  // Standalone queue prev/next navigation delegated to AudioRemixContext
+  const handleStandaloneNext = playStandaloneNext;
+  const handleStandalonePrev = playStandalonePrev;
 
-  const filteredExploreMixes = useMemo(() => {
-    if (exploreFilter === 'for_you') return DISCOVERY_MIXES;
-    return DISCOVERY_MIXES.filter((m) => m.category === exploreFilter);
+  const filteredStations = useMemo(() => {
+    if (exploreFilter === 'for_you') return EXPLORE_STATIONS;
+    return EXPLORE_STATIONS.filter((m) => m.category === exploreFilter);
   }, [exploreFilter]);
 
-  const handleDeckPlayPause = () => {
-    if (!nowPlaying) return;
-    if (nowPlaying.mode === 'local') {
-      toggleLocalPlayPause();
-    } else if (nowPlaying.mode === 'room') {
-      handlePlayPause();
-    } else {
-      setHubTab('together');
-      showToast('Open Listen Together to start synchronized YouTube playback');
-    }
-  };
+  // Speed dial = first 9 live YouTube Music tracks; Quick picks = remaining tracks
+  const speedDialTracks = useMemo(() => homeTracks.slice(0, 9), [homeTracks]);
+  const quickPickTracks = useMemo(
+    () => (homeTracks.length > 9 ? homeTracks.slice(9, 17) : homeTracks.slice(0, 6)),
+    [homeTracks]
+  );
 
-  const handleDeckSeek = (sec: number) => {
-    if (!nowPlaying) return;
-    if (nowPlaying.mode === 'local') seekLocalTrack(sec);
-    else if (nowPlaying.mode === 'room') handleSeekCommit(sec);
+  // Reusable YouTube Track Row Renderer
+  const renderTrackRow = (track: HubTrack, list: HubTrack[], keyPrefix: string) => {
+    const liked = isLiked(track.id);
+    const isCurrent =
+      (playback.videoId && playback.videoId === track.videoId) ||
+      (!playback.videoId && standaloneTrack?.videoId === track.videoId);
+
+    return (
+      <div
+        key={`${keyPrefix}_${track.id}`}
+        className="py-2.5 flex items-center justify-between gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => playTrackFromList(track, list)}
+          className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+        >
+          <div
+            className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border grid place-items-center relative"
+            style={{
+              background: 'var(--hero)',
+              borderColor: isCurrent ? 'var(--acc)' : 'var(--line)',
+            }}
+          >
+            {track.thumbnail ? (
+              <img src={track.thumbnail} alt={track.title} className="w-full h-full object-cover" />
+            ) : (
+              <Music2 className="w-5 h-5" style={{ color: 'var(--acc)' }} />
+            )}
+          </div>
+          <div className="min-w-0">
+            <p
+              className="text-sm font-bold truncate group-hover:underline"
+              style={{ color: isCurrent ? 'var(--acc)' : 'var(--ink)' }}
+            >
+              {track.title}
+            </p>
+            <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
+              {track.artist}
+              {track.durationSec > 0 ? ` · ${formatDuration(track.durationSec)}` : ''}
+            </p>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => toggleLike(track)}
+            aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+            className="w-8 h-8 rounded-full grid place-items-center border"
+            style={{
+              background: liked ? 'var(--soft)' : 'var(--hero)',
+              borderColor: 'var(--line)',
+              color: liked ? 'var(--acc)' : 'var(--mut)',
+            }}
+          >
+            <Heart className="w-3.5 h-3.5" fill={liked ? 'currentColor' : 'none'} />
+          </button>
+          {track.videoId && activeRoom && (
+            <button
+              type="button"
+              onClick={() =>
+                handleAddToQueue({
+                  videoId: track.videoId!,
+                  title: track.title,
+                  channelTitle: track.artist,
+                  thumbnail: track.thumbnail,
+                  durationSec: track.durationSec,
+                  source: 'youtube-music',
+                })
+              }
+              aria-label={`Add ${track.title} to room queue`}
+              className="w-8 h-8 rounded-full grid place-items-center border"
+              style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => playTrackFromList(track, list)}
+            aria-label={`Play ${track.title}`}
+            className="w-8 h-8 rounded-full grid place-items-center"
+            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+          >
+            <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
     <div data-testid="music-hub-view" className="space-y-4">
-      {/* Top OpenTune Music Header & Sub-Navigation */}
+      {/* Top YouTube Music Hub Header & Sub-Navigation */}
       <div className="surface-card p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
@@ -363,7 +593,11 @@ export function MusicHubView() {
                 key={id}
                 type="button"
                 data-testid={`music-hub-tab-${id}`}
-                onClick={() => setHubTab(id)}
+                onClick={() => {
+                  setHubTab(id);
+                  setSearchResults([]);
+                  setSearchLabel(null);
+                }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs sm:text-sm font-extrabold transition-colors border"
                 style={{
                   background: active ? 'var(--acc)' : 'var(--hero)',
@@ -378,23 +612,35 @@ export function MusicHubView() {
           })}
         </div>
 
-        {/* Search + Studio Shortcuts */}
+        {/* Live YouTube / YouTube Music Search + Studio Shortcuts */}
         <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-          <form onSubmit={handleSearchSubmit} className="relative flex-1 sm:w-64 min-w-[180px]">
+          <form onSubmit={handleSearchSubmit} className="relative flex-1 sm:w-72 min-w-[200px]">
             <Search
               className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               style={{ color: 'var(--mut)' }}
             />
             <input
               type="text"
+              data-testid="music-hub-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search songs, artists…"
-              aria-label="Search music"
+              placeholder="Search YouTube & YouTube Music…"
+              aria-label="Search YouTube and YouTube Music"
               className="w-full pl-9 pr-3 py-2 rounded-full text-xs font-semibold border"
               style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
             />
           </form>
+
+          <button
+            type="button"
+            onClick={() => setSearchSource((s) => (s === 'youtube-music' ? 'youtube' : 'youtube-music'))}
+            title="Switch search between YouTube Music and YouTube Videos"
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-[11px] font-extrabold border shrink-0"
+            style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+          >
+            <Youtube className="w-3.5 h-3.5 text-red-500" />
+            <span>{searchSource === 'youtube-music' ? 'YT Music' : 'YouTube'}</span>
+          </button>
 
           <button
             type="button"
@@ -425,16 +671,16 @@ export function MusicHubView() {
         </div>
       </div>
 
-      {/* Listen Together mounts the existing full synchronized MusicRoomView untouched */}
+      {/* Listen Together mounts the full synchronized MusicRoomView */}
       {hubTab === 'together' ? (
         <MusicRoomView />
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-[1.55fr_1fr] gap-4 items-start">
-          {/* LEFT PANE: OpenTune Browse / Explore / Library */}
+          {/* LEFT PANE: Live YouTube & YouTube Music Home / Explore / Library */}
           <div className="space-y-4 min-w-0">
-            {/* Live Search Results Strip (when active) */}
+            {/* Live Search Results Strip */}
             {(searchBusy || searchResults.length > 0) && (
-              <section className="surface-card p-4 sm:p-5 space-y-3">
+              <section data-testid="music-hub-search-results" className="surface-card p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {searchBusy ? (
@@ -463,81 +709,7 @@ export function MusicHubView() {
 
                 {searchResults.length > 0 && (
                   <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
-                    {searchResults.slice(0, 8).map((track) => {
-                      const liked = isLiked(track.id);
-                      return (
-                        <div key={track.id} className="py-2.5 flex items-center justify-between gap-3">
-                          <button
-                            type="button"
-                            onClick={() => playHubTrack(track)}
-                            className="flex items-center gap-3 min-w-0 flex-1 text-left group"
-                          >
-                            <div
-                              className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border grid place-items-center"
-                              style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                            >
-                              {track.thumbnail ? (
-                                <img src={track.thumbnail} alt={track.title} className="w-full h-full object-cover" />
-                              ) : (
-                                <Music2 className="w-5 h-5" style={{ color: 'var(--acc)' }} />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold truncate group-hover:underline">{track.title}</p>
-                              <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
-                                {track.artist}
-                                {track.durationSec > 0 ? ` · ${formatDuration(track.durationSec)}` : ''}
-                              </p>
-                            </div>
-                          </button>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => toggleLike(track)}
-                              aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-                              className="w-8 h-8 rounded-full grid place-items-center border"
-                              style={{
-                                background: liked ? 'var(--soft)' : 'var(--hero)',
-                                borderColor: 'var(--line)',
-                                color: liked ? 'var(--acc)' : 'var(--mut)',
-                              }}
-                            >
-                              <Heart className="w-3.5 h-3.5" fill={liked ? 'currentColor' : 'none'} />
-                            </button>
-                            {track.videoId && activeRoom && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleAddToQueue({
-                                    videoId: track.videoId!,
-                                    title: track.title,
-                                    channelTitle: track.artist,
-                                    thumbnail: track.thumbnail,
-                                    durationSec: track.durationSec,
-                                    source: 'youtube',
-                                  })
-                                }
-                                aria-label={`Add ${track.title} to room queue`}
-                                className="w-8 h-8 rounded-full grid place-items-center border"
-                                style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => playHubTrack(track)}
-                              aria-label={`Play ${track.title}`}
-                              className="w-8 h-8 rounded-full grid place-items-center"
-                              style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
-                            >
-                              <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {searchResults.slice(0, 10).map((track) => renderTrackRow(track, searchResults, 'search'))}
                   </div>
                 )}
               </section>
@@ -546,77 +718,133 @@ export function MusicHubView() {
             {/* HOME TAB */}
             {hubTab === 'home' && (
               <>
-                {/* Speed Dial 3x3 Grid */}
-                <section className="surface-card p-5 space-y-3.5">
-                  <div className="flex items-center justify-between gap-2">
+                {/* Mood Filter Strip + Real YouTube Music Speed Dial 3x3 */}
+                <section className="surface-card p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--acc)' }}>
-                        Instant launch
+                        YouTube Music
                       </p>
                       <h3 className="text-lg font-extrabold">Speed dial</h3>
                     </div>
                     <button
                       type="button"
-                      onClick={() => localAudioInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold border"
-                      style={{ background: 'var(--soft)', borderColor: 'var(--line)', color: 'var(--acc)' }}
+                      onClick={() => void loadHomeFeed(homeMood)}
+                      disabled={homeLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border"
+                      style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--mut)' }}
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Load local audio (Full DSP)</span>
+                      <RefreshCw className={`w-3.5 h-3.5 ${homeLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                    {DISCOVERY_MIXES.slice(0, 9).map((mix) => (
-                      <button
-                        key={mix.id}
-                        type="button"
-                        onClick={() => void runLiveSearch(mix.query, mix.title, true)}
-                        className="group relative aspect-[16/10] sm:aspect-square rounded-2xl overflow-hidden p-3 text-left flex flex-col justify-between border transition-transform hover:scale-[1.02]"
-                        style={{
-                          background: mix.gradient,
-                          borderColor: 'rgba(255,255,255,0.18)',
-                        }}
-                      >
-                        <span className="w-8 h-8 rounded-full bg-black/30 backdrop-blur-xs grid place-items-center text-white">
-                          <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
-                        </span>
-                        <div className="text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.45)]">
-                          <p className="text-xs sm:text-sm font-extrabold leading-tight line-clamp-1">
-                            {mix.title}
-                          </p>
-                          <p className="text-[10px] sm:text-[11px] opacity-85 line-clamp-1 mt-0.5">
-                            {mix.subtitle}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
+                  {/* Mood Pills */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {HOME_MOODS.map((mood) => {
+                      const active = homeMood === mood;
+                      return (
+                        <button
+                          key={mood}
+                          type="button"
+                          data-testid={`home-mood-${mood.toLowerCase()}`}
+                          onClick={() => setHomeMood(mood)}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-extrabold border transition-colors"
+                          style={{
+                            background: active ? 'var(--acc)' : 'var(--hero)',
+                            color: active ? 'var(--acc-ink)' : 'var(--ink)',
+                            borderColor: active ? 'var(--acc)' : 'var(--line)',
+                          }}
+                        >
+                          {mood}
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  {homeLoading ? (
+                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                      {Array.from({ length: 9 }).map((_, idx) => (
+                        <div
+                          key={idx}
+                          className="aspect-square rounded-2xl animate-pulse border"
+                          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                        />
+                      ))}
+                    </div>
+                  ) : homeError ? (
+                    <div
+                      className="p-4 rounded-2xl border text-xs flex items-center justify-between gap-3"
+                      style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                    >
+                      <span style={{ color: 'var(--mut)' }}>{homeError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void loadHomeFeed(homeMood)}
+                        className="px-3 py-1.5 rounded-full font-extrabold shrink-0"
+                        style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : (
+                    <div data-testid="speed-dial-grid" className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                      {speedDialTracks.map((track) => (
+                        <button
+                          key={track.id}
+                          type="button"
+                          onClick={() => playTrackFromList(track, homeTracks)}
+                          className="group relative aspect-square rounded-2xl overflow-hidden text-left border transition-transform hover:scale-[1.02]"
+                          style={{ background: '#111216', borderColor: 'var(--line)' }}
+                        >
+                          <img
+                            src={track.thumbnail}
+                            alt={track.title}
+                            className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/15" />
+                          <div className="relative h-full p-2.5 sm:p-3 flex flex-col justify-between">
+                            <span className="w-8 h-8 rounded-full bg-black/45 grid place-items-center text-white">
+                              <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
+                            </span>
+                            <div className="text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.75)]">
+                              <p className="text-xs sm:text-sm font-extrabold leading-tight line-clamp-2">
+                                {track.title}
+                              </p>
+                              <p className="text-[10px] sm:text-[11px] opacity-85 line-clamp-1 mt-0.5">
+                                {track.artist}
+                              </p>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </section>
 
-                {/* Listen Again (Real History) & Quick Picks */}
-                <section className="surface-card p-5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-lg font-extrabold">
-                      {library.history.length > 0 ? 'Listen again' : 'Quick picks'}
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setHubTab('explore')}
-                      className="text-xs font-extrabold px-3 py-1 rounded-full border"
-                      style={{ borderColor: 'var(--line)', color: 'var(--acc)' }}
-                    >
-                      Explore all
-                    </button>
-                  </div>
-
-                  {library.history.length > 0 ? (
+                {/* Listen Again (Played History) */}
+                {library.history.length > 0 && (
+                  <section className="surface-card p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-lg font-extrabold">Listen again</h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHubTab('library');
+                          setLibraryView('replay');
+                        }}
+                        className="text-xs font-extrabold px-3 py-1 rounded-full border"
+                        style={{ borderColor: 'var(--line)', color: 'var(--acc)' }}
+                      >
+                        Full history
+                      </button>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {library.history.slice(0, 6).map((track) => (
                         <button
                           key={track.id}
                           type="button"
-                          onClick={() => playHubTrack(track)}
+                          onClick={() => playTrackFromList(track, library.history)}
                           className="flex items-center gap-3 p-2.5 rounded-2xl border text-left transition-colors hover:bg-[var(--soft)]"
                           style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
                         >
@@ -640,31 +868,36 @@ export function MusicHubView() {
                         </button>
                       ))}
                     </div>
+                  </section>
+                )}
+
+                {/* Quick Picks (Live YouTube Music tracks) */}
+                <section className="surface-card p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--acc)' }}>
+                        Start radio from a song
+                      </p>
+                      <h3 className="text-lg font-extrabold">Quick picks</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setHubTab('explore')}
+                      className="text-xs font-extrabold px-3 py-1 rounded-full border"
+                      style={{ borderColor: 'var(--line)', color: 'var(--acc)' }}
+                    >
+                      Explore all
+                    </button>
+                  </div>
+
+                  {homeLoading ? (
+                    <div className="py-6 flex items-center justify-center gap-2 text-xs font-semibold" style={{ color: 'var(--mut)' }}>
+                      <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--acc)' }} />
+                      <span>Loading YouTube Music picks…</span>
+                    </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {DISCOVERY_MIXES.slice(0, 4).map((mix) => (
-                        <button
-                          key={mix.id}
-                          type="button"
-                          onClick={() => void runLiveSearch(mix.query, mix.title)}
-                          className="flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors hover:bg-[var(--soft)]"
-                          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                        >
-                          <span
-                            className="w-11 h-11 rounded-xl shrink-0 grid place-items-center text-white"
-                            style={{ background: mix.gradient }}
-                          >
-                            <Music2 className="w-5 h-5" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-bold truncate">{mix.title}</p>
-                            <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
-                              {mix.subtitle}
-                            </p>
-                          </div>
-                          <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--mut)' }} />
-                        </button>
-                      ))}
+                    <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                      {quickPickTracks.map((track) => renderTrackRow(track, homeTracks, 'quick'))}
                     </div>
                   )}
                 </section>
@@ -673,67 +906,104 @@ export function MusicHubView() {
 
             {/* EXPLORE TAB */}
             {hubTab === 'explore' && (
-              <section className="surface-card p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-lg font-extrabold">Explore</h3>
-                    <p className="text-xs" style={{ color: 'var(--mut)' }}>
-                      Tap any mood, genre, or release card to fetch live playable songs
-                    </p>
+              <div className="space-y-4">
+                <section className="surface-card p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--acc)' }}>
+                        YouTube Music Discovery
+                      </p>
+                      <h3 className="text-lg font-extrabold">Explore</h3>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'for_you', label: 'For you' },
+                          { id: 'moods', label: 'Moods' },
+                          { id: 'genres', label: 'Genres' },
+                          { id: 'new_releases', label: 'New releases' },
+                        ] as Array<{ id: ExploreFilter; label: string }>
+                      ).map((chip) => {
+                        const active = exploreFilter === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-testid={`explore-filter-${chip.id}`}
+                            onClick={() => setExploreFilter(chip.id)}
+                            className="px-3.5 py-1.5 rounded-full text-xs font-extrabold border transition-colors"
+                            style={{
+                              background: active ? 'var(--acc)' : 'var(--hero)',
+                              color: active ? 'var(--acc-ink)' : 'var(--ink)',
+                              borderColor: active ? 'var(--acc)' : 'var(--line)',
+                            }}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: 'for_you', label: 'For you' },
-                        { id: 'moods', label: 'Moods' },
-                        { id: 'genres', label: 'Genres' },
-                        { id: 'new_releases', label: 'New releases' },
-                      ] as Array<{ id: ExploreFilter; label: string }>
-                    ).map((chip) => {
-                      const active = exploreFilter === chip.id;
-                      return (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          data-testid={`explore-filter-${chip.id}`}
-                          onClick={() => setExploreFilter(chip.id)}
-                          className="px-3.5 py-1.5 rounded-full text-xs font-extrabold border transition-colors"
-                          style={{
-                            background: active ? 'var(--acc)' : 'var(--hero)',
-                            color: active ? 'var(--acc-ink)' : 'var(--ink)',
-                            borderColor: active ? 'var(--acc)' : 'var(--line)',
-                          }}
-                        >
-                          {chip.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {filteredExploreMixes.map((mix) => (
+                  {/* Mood / Genre Quick Stations */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    {filteredStations.map((station) => (
+                      <button
+                        key={station.id}
+                        type="button"
+                        onClick={() => void runLiveSearch(station.query, station.title, true)}
+                        className="rounded-2xl p-4 text-left border flex flex-col justify-between min-h-[112px] transition-transform hover:scale-[1.015]"
+                        style={{
+                          background: station.gradient,
+                          borderColor: 'rgba(255,255,255,0.20)',
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-black/35 text-white w-fit">
+                          {station.category.replace('_', ' ')}
+                        </span>
+                        <div className="text-white [text-shadow:0_1px_10px_rgba(0,0,0,0.45)]">
+                          <p className="text-base font-extrabold">{station.title}</p>
+                          <p className="text-xs opacity-90 mt-0.5">{station.subtitle}</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Live Playable YouTube Music Explore Tracks */}
+                <section data-testid="explore-live-tracks" className="surface-card p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-base font-extrabold capitalize">
+                      {exploreFilter.replace('_', ' ')} on YouTube Music
+                    </h4>
                     <button
-                      key={mix.id}
                       type="button"
-                      onClick={() => void runLiveSearch(mix.query, mix.title)}
-                      className="rounded-2xl p-4 text-left border flex flex-col justify-between min-h-[124px] transition-transform hover:scale-[1.015]"
-                      style={{
-                        background: mix.gradient,
-                        borderColor: 'rgba(255,255,255,0.20)',
-                      }}
+                      onClick={() => void loadExploreFeed(exploreFilter)}
+                      disabled={exploreLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border"
+                      style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
                     >
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-black/30 text-white w-fit">
-                        {mix.category.replace('_', ' ')}
-                      </span>
-                      <div className="text-white [text-shadow:0_1px_10px_rgba(0,0,0,0.45)]">
-                        <p className="text-base font-extrabold">{mix.title}</p>
-                        <p className="text-xs opacity-90 mt-0.5">{mix.subtitle}</p>
-                      </div>
+                      <RefreshCw className={`w-3.5 h-3.5 ${exploreLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
                     </button>
-                  ))}
-                </div>
-              </section>
+                  </div>
+
+                  {exploreLoading ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs font-semibold" style={{ color: 'var(--mut)' }}>
+                      <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--acc)' }} />
+                      <span>Loading YouTube Music tracks…</span>
+                    </div>
+                  ) : exploreError ? (
+                    <p className="text-xs py-4" style={{ color: 'var(--mut)' }}>
+                      {exploreError}
+                    </p>
+                  ) : (
+                    <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                      {exploreTracks.map((track) => renderTrackRow(track, exploreTracks, 'explore'))}
+                    </div>
+                  )}
+                </section>
+              </div>
             )}
 
             {/* LIBRARY TAB */}
@@ -776,17 +1046,17 @@ export function MusicHubView() {
                         Top song
                       </p>
                       <p className="text-base font-extrabold truncate">
-                        {stats.topSong ? stats.topSong.track.title : 'Start playing music'}
+                        {stats.topSong ? stats.topSong.track.title : 'Start playing YouTube Music'}
                       </p>
                       <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
                         {stats.topSong
                           ? `${stats.topSong.track.artist} · ${stats.topSong.plays} play${stats.topSong.plays > 1 ? 's' : ''}`
-                          : 'Your most-played track appears here automatically'}
+                          : 'Your most-played YouTube track appears here automatically'}
                       </p>
                     </div>
                   </div>
 
-                  {/* Quick Library Action Tiles */}
+                  {/* Quick Library Action Tiles — 100% YouTube Music Native */}
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
                     <button
                       type="button"
@@ -806,20 +1076,18 @@ export function MusicHubView() {
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setLibraryView('local');
-                        if (localTracks.length === 0) localAudioInputRef.current?.click();
-                      }}
+                      data-testid="library-youtube-account-btn"
+                      onClick={() => setLibraryView(libraryView === 'youtube' ? 'overview' : 'youtube')}
                       className="p-3 rounded-2xl border text-left space-y-1.5 transition-colors"
                       style={{
-                        background: libraryView === 'local' ? 'var(--soft)' : 'var(--hero)',
-                        borderColor: libraryView === 'local' ? 'var(--acc)' : 'var(--line)',
+                        background: libraryView === 'youtube' ? 'var(--soft)' : 'var(--hero)',
+                        borderColor: libraryView === 'youtube' ? 'var(--acc)' : 'var(--line)',
                       }}
                     >
-                      <HardDrive className="w-4 h-4" style={{ color: 'var(--acc)' }} />
-                      <p className="text-xs font-extrabold">On device</p>
-                      <p className="text-[11px] tabular-nums" style={{ color: 'var(--mut)' }}>
-                        {localTracks.length} local
+                      <Youtube className="w-4 h-4 text-red-500" />
+                      <p className="text-xs font-extrabold">YouTube</p>
+                      <p className="text-[11px]" style={{ color: 'var(--mut)' }}>
+                        {youtubeAccessToken ? 'Connected' : 'Sign in'}
                       </p>
                     </button>
 
@@ -841,7 +1109,7 @@ export function MusicHubView() {
 
                     <button
                       type="button"
-                      onClick={() => void runLiveSearch('live chill radio beats non stop', 'Chill Radio', true)}
+                      onClick={() => void runLiveSearch('chill radio non stop mix youtube music', 'YouTube Music Radio', true)}
                       className="p-3 rounded-2xl border text-left space-y-1.5 transition-colors hover:bg-[var(--soft)]"
                       style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
                     >
@@ -867,100 +1135,142 @@ export function MusicHubView() {
                   </div>
                 </section>
 
-                {/* Active Library Detail Drawer (Liked / Local / Replay) */}
+                {/* Active Library Detail Drawer (Liked / YouTube Account / Replay) */}
                 {libraryView !== 'overview' && (
                   <section className="surface-card p-5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-base font-extrabold capitalize">
-                        {libraryView === 'local'
-                          ? 'On this device (Full Web Audio DSP)'
+                      <h4 className="text-base font-extrabold">
+                        {libraryView === 'youtube'
+                          ? 'Your YouTube & YouTube Music Account'
                           : libraryView === 'liked'
                             ? 'Liked songs'
                             : 'Replay history'}
                       </h4>
-                      <div className="flex items-center gap-2">
-                        {libraryView === 'local' && (
-                          <button
-                            type="button"
-                            onClick={() => localAudioInputRef.current?.click()}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-extrabold"
-                            style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>Add files</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setLibraryView('overview')}
-                          className="text-xs font-bold px-2.5 py-1 rounded-full border"
-                          style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
-                        >
-                          Done
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLibraryView('overview');
+                          setYtOpenedPlaylist(null);
+                        }}
+                        className="text-xs font-bold px-2.5 py-1 rounded-full border"
+                        style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
+                      >
+                        Done
+                      </button>
                     </div>
 
-                    {(() => {
-                      const items =
-                        libraryView === 'liked'
-                          ? library.likedTracks
-                          : libraryView === 'local'
-                            ? localTracks
-                            : library.history;
-                      if (items.length === 0) {
-                        return (
-                          <p className="text-xs py-3" style={{ color: 'var(--mut)' }}>
-                            {libraryView === 'local'
-                              ? 'Upload MP3, WAV, M4A, or OGG files from your device to play them with live Reverb, Bass Boost, 8D, and 3D spatial sound.'
-                              : 'Nothing here yet — play or like tracks to build your collection.'}
+                    {libraryView === 'youtube' ? (
+                      !youtubeAccessToken ? (
+                        <div
+                          className="p-4 rounded-2xl border space-y-3"
+                          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                        >
+                          <p className="text-xs leading-relaxed" style={{ color: 'var(--mut)' }}>
+                            Connect your Google / YouTube account (read-only) to browse and play your personal YouTube Music Liked Songs and Playlists right here.
                           </p>
-                        );
-                      }
-                      return (
-                        <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
-                          {items.map((track) => (
-                            <div key={track.id} className="py-2.5 flex items-center justify-between gap-3">
-                              <button
-                                type="button"
-                                onClick={() => playHubTrack(track)}
-                                className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                              >
-                                <div
-                                  className="w-10 h-10 rounded-xl grid place-items-center shrink-0 overflow-hidden border"
-                                  style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                                >
-                                  {track.thumbnail ? (
-                                    <img src={track.thumbnail} alt={track.title} className="w-full h-full object-cover" />
-                                  ) : (
-                                    <Music2 className="w-4 h-4" style={{ color: 'var(--acc)' }} />
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="text-sm font-bold truncate">{track.title}</p>
-                                  <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
-                                    {track.artist}
-                                  </p>
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => playHubTrack(track)}
-                                aria-label={`Play ${track.title}`}
-                                className="w-8 h-8 rounded-full grid place-items-center shrink-0"
-                                style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
-                              >
-                                <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
-                              </button>
-                            </div>
-                          ))}
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectYouTubeAccount()}
+                            disabled={ytConnecting}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-extrabold border"
+                            style={{ background: 'var(--card)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                          >
+                            <GoogleIconSvg className="w-4 h-4" />
+                            <span>{ytConnecting ? 'Connecting YouTube…' : 'Connect YouTube Account'}</span>
+                          </button>
                         </div>
-                      );
-                    })()}
+                      ) : ytLoading ? (
+                        <div className="py-6 flex items-center justify-center gap-2 text-xs font-semibold" style={{ color: 'var(--mut)' }}>
+                          <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--acc)' }} />
+                          <span>Loading your YouTube Library…</span>
+                        </div>
+                      ) : ytOpenedPlaylist ? (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-extrabold">{ytOpenedPlaylist.title}</p>
+                            <button
+                              type="button"
+                              onClick={() => setYtOpenedPlaylist(null)}
+                              className="text-xs font-bold px-2.5 py-1 rounded-full border"
+                              style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
+                            >
+                              Back to playlists
+                            </button>
+                          </div>
+                          <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                            {ytOpenedPlaylist.tracks.map((track) =>
+                              renderTrackRow(track, ytOpenedPlaylist.tracks, 'ytpl')
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          {ytPlaylists.length > 0 && (
+                            <div className="space-y-2">
+                              <p className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
+                                Your YouTube Playlists
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {ytPlaylists.map((pl) => (
+                                  <button
+                                    key={pl.id}
+                                    type="button"
+                                    onClick={() => void handleOpenPersonalYouTubePlaylist(pl)}
+                                    className="flex items-center gap-3 p-2.5 rounded-2xl border text-left hover:bg-[var(--soft)]"
+                                    style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                                  >
+                                    <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 bg-black/20">
+                                      {pl.thumbnail && (
+                                        <img src={pl.thumbnail} alt={pl.title} className="w-full h-full object-cover" />
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-bold truncate">{pl.title}</p>
+                                      <p className="text-[11px]" style={{ color: 'var(--mut)' }}>
+                                        {pl.itemCount} tracks
+                                      </p>
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {ytLikedTracks.length > 0 && (
+                            <div className="space-y-1">
+                              <p className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
+                                YouTube Liked Music
+                              </p>
+                              <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                                {ytLikedTracks.slice(0, 12).map((track) =>
+                                  renderTrackRow(track, ytLikedTracks, 'ytliked')
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    ) : (
+                      (() => {
+                        const items = libraryView === 'liked' ? library.likedTracks : library.history;
+                        if (items.length === 0) {
+                          return (
+                            <p className="text-xs py-3" style={{ color: 'var(--mut)' }}>
+                              Nothing here yet — play or like YouTube Music tracks to build your collection.
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                            {items.map((track) => renderTrackRow(track, items, libraryView))}
+                          </div>
+                        );
+                      })()
+                    )}
                   </section>
                 )}
 
-                {/* Playlists Section */}
+                {/* Playlists Section — Create or Import Real YouTube Playlists */}
                 <section className="surface-card p-5 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-lg font-extrabold">Playlists</h3>
@@ -989,30 +1299,25 @@ export function MusicHubView() {
                         style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
                       >
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>Import playlist</span>
+                        <span>Import YouTube playlist</span>
                       </button>
                     </div>
                   </div>
 
                   {newPlaylistOpen && (
-                    <form
-                      onSubmit={handleCreatePlaylistSubmit}
-                      className="flex flex-wrap sm:flex-nowrap gap-2 p-3 rounded-2xl border"
-                      style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                    >
+                    <form onSubmit={handleCreatePlaylistSubmit} className="flex gap-2">
                       <input
                         type="text"
-                        data-testid="new-playlist-name-input"
                         value={newPlaylistName}
                         onChange={(e) => setNewPlaylistName(e.target.value)}
-                        placeholder="Playlist name (e.g. Road Trip Together)"
-                        className="flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs font-semibold border"
+                        placeholder="Playlist title (e.g. Road Trip Vibes)…"
+                        aria-label="New playlist title"
+                        className="flex-1 px-3.5 py-2 rounded-full text-xs font-semibold border"
                         style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
                       />
                       <button
                         type="submit"
-                        data-testid="new-playlist-submit-btn"
-                        className="px-4 py-2 rounded-full text-xs font-extrabold shrink-0"
+                        className="px-4 py-2 rounded-full text-xs font-extrabold"
                         style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                       >
                         Create
@@ -1021,312 +1326,358 @@ export function MusicHubView() {
                   )}
 
                   {importLinkOpen && (
-                    <form
-                      onSubmit={handleImportLinkSubmit}
-                      className="flex flex-wrap sm:flex-nowrap gap-2 p-3 rounded-2xl border"
-                      style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                    >
+                    <form onSubmit={handleImportYouTubePlaylistSubmit} className="flex gap-2">
                       <input
                         type="url"
                         value={importLinkValue}
                         onChange={(e) => setImportLinkValue(e.target.value)}
-                        placeholder="Paste YouTube Music or Spotify playlist URL..."
-                        className="flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs font-semibold border"
+                        placeholder="Paste YouTube or YouTube Music playlist URL (list=...)…"
+                        aria-label="YouTube playlist link"
+                        disabled={importingPlaylist}
+                        className="flex-1 px-3.5 py-2 rounded-full text-xs font-semibold border"
                         style={{ background: 'var(--wall)', borderColor: 'var(--line)', color: 'var(--ink)' }}
                       />
                       <button
                         type="submit"
-                        className="px-4 py-2 rounded-full text-xs font-extrabold shrink-0"
+                        disabled={importingPlaylist}
+                        className="px-4 py-2 rounded-full text-xs font-extrabold disabled:opacity-60"
                         style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
                       >
-                        Import
+                        {importingPlaylist ? 'Importing…' : 'Import'}
                       </button>
                     </form>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {library.playlists.length === 0 ? (
-                      <p className="text-xs col-span-full py-2" style={{ color: 'var(--mut)' }}>
-                        Create a custom playlist or import a YouTube Music / Spotify link to organize your shared soundtracks.
-                      </p>
-                    ) : (
-                      library.playlists.map((pl) => (
-                        <div
-                          key={pl.id}
-                          className="p-3.5 rounded-2xl border flex items-center justify-between gap-3"
-                          style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className="w-10 h-10 rounded-xl grid place-items-center shrink-0"
-                              style={{ background: 'var(--soft)', color: 'var(--acc)' }}
-                            >
-                              <ListMusic className="w-5 h-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-extrabold truncate">{pl.name}</p>
-                              <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
-                                {pl.tracks.length} tracks{pl.description ? ` · ${pl.description}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => deletePlaylist(pl.id)}
-                            aria-label={`Delete playlist ${pl.name}`}
-                            className="w-8 h-8 rounded-full grid place-items-center shrink-0 border"
-                            style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
+                  {library.playlists.length === 0 ? (
+                    <p className="text-xs py-2" style={{ color: 'var(--mut)' }}>
+                      No playlists yet. Create one or import any public YouTube / YouTube Music playlist link to load all its songs.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {library.playlists.map((pl: UserPlaylist) => {
+                        const expanded = expandedPlaylistId === pl.id;
+                        return (
+                          <div
+                            key={pl.id}
+                            className="rounded-2xl border overflow-hidden"
+                            style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                            <div className="p-3.5 flex items-center justify-between gap-3">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedPlaylistId(expanded ? null : pl.id)}
+                                className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                              >
+                                <span
+                                  className="w-10 h-10 rounded-xl grid place-items-center shrink-0 overflow-hidden"
+                                  style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+                                >
+                                  {pl.tracks[0]?.thumbnail ? (
+                                    <img
+                                      src={pl.tracks[0].thumbnail}
+                                      alt={pl.name}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <ListMusic className="w-5 h-5" />
+                                  )}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-extrabold truncate">{pl.name}</p>
+                                  <p className="text-xs truncate" style={{ color: 'var(--mut)' }}>
+                                    {pl.tracks.length} song{pl.tracks.length === 1 ? '' : 's'}
+                                    {pl.description ? ` · ${pl.description}` : ''}
+                                  </p>
+                                </div>
+                                {pl.tracks.length > 0 &&
+                                  (expanded ? (
+                                    <ChevronUp className="w-4 h-4 shrink-0" style={{ color: 'var(--mut)' }} />
+                                  ) : (
+                                    <ChevronDown className="w-4 h-4 shrink-0" style={{ color: 'var(--mut)' }} />
+                                  ))}
+                              </button>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {pl.tracks.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => playTrackFromList(pl.tracks[0], pl.tracks)}
+                                    aria-label={`Play ${pl.name}`}
+                                    className="w-8 h-8 rounded-full grid place-items-center"
+                                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                                  >
+                                    <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => deletePlaylist(pl.id)}
+                                  aria-label={`Delete playlist ${pl.name}`}
+                                  className="w-8 h-8 rounded-full grid place-items-center border"
+                                  style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {expanded && pl.tracks.length > 0 && (
+                              <div className="px-3.5 pb-2 border-t divide-y" style={{ borderColor: 'var(--line)' }}>
+                                {pl.tracks.map((track) => renderTrackRow(track, pl.tracks, pl.id))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
               </div>
             )}
           </div>
 
-          {/* RIGHT PANE: OpenTune Persistent Split-Pane Now Playing Deck */}
+          {/* RIGHT PANE: Split-Pane Now Playing YouTube Deck */}
           <aside
-            data-testid="music-now-playing-deck"
-            className="surface-card p-4 sm:p-5 space-y-3.5 xl:sticky xl:top-5 overflow-hidden relative"
-            style={
-              appSettings.colorFromArtwork && nowPlaying
-                ? {
-                    backgroundImage:
-                      'linear-gradient(165deg, var(--soft) 0%, var(--card) 58%, var(--hero) 100%)',
-                  }
-                : undefined
-            }
+            data-testid="music-hub-now-playing"
+            className="surface-card p-5 space-y-4 xl:sticky xl:top-20"
           >
             <div className="flex items-center justify-between gap-2">
-              <span
-                className="px-3 py-1 rounded-full text-[11px] font-extrabold border"
-                style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--acc)' }}
-              >
-                {nowPlaying ? nowPlaying.qualityBadge : 'Now Playing'}
-              </span>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  data-testid="sleep-timer-btn"
-                  onClick={() => setSleepMenuOpen((v) => !v)}
-                  aria-label="Sleep timer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border"
-                  style={{
-                    background: sleepTimerSecLeft > 0 ? 'var(--soft)' : 'var(--hero)',
-                    borderColor: sleepTimerSecLeft > 0 ? 'var(--acc)' : 'var(--line)',
-                    color: sleepTimerSecLeft > 0 ? 'var(--acc)' : 'var(--mut)',
-                  }}
-                >
-                  <Moon className="w-3.5 h-3.5" />
-                  <span className="tabular-nums">
-                    {sleepTimerSecLeft > 0 ? formatSleepTimer(sleepTimerSecLeft) : 'Sleep'}
-                  </span>
-                </button>
-                {sleepMenuOpen && (
-                  <div
-                    className="glass-popover absolute right-0 top-9 w-40 rounded-2xl p-1.5 z-30 space-y-0.5"
-                    style={{ color: 'var(--ink)' }}
-                  >
-                    {[0, 15, 30, 45, 60].map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => {
-                          setSleepTimerMinutes(mins);
-                          setSleepMenuOpen(false);
-                        }}
-                        className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-[var(--soft)]"
-                      >
-                        {mins === 0 ? 'Turn off' : `${mins} minutes`}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Artwork Box */}
-            <div
-              className="aspect-square w-full max-w-[188px] mx-auto rounded-[22px] overflow-hidden border grid place-items-center shadow-lg"
-              style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
-            >
-              {nowPlaying?.track.thumbnail ? (
-                <img
-                  src={nowPlaying.track.thumbnail}
-                  alt={nowPlaying.track.title}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-center p-4">
-                  <div
-                    className="w-16 h-16 rounded-full grid place-items-center"
-                    style={{ background: 'var(--soft)', color: 'var(--acc)' }}
-                  >
-                    <Disc3 className={`w-8 h-8 ${nowPlaying?.isPlaying ? 'animate-spin' : ''}`} />
-                  </div>
-                  <p className="text-[11px] font-bold leading-snug" style={{ color: 'var(--mut)' }}>
-                    {nowPlaying ? 'Local Web Audio DSP active' : 'Pick a mix or load audio'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Title, Artist & Like */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="text-lg font-extrabold leading-tight truncate">
-                  {nowPlaying ? nowPlaying.track.title : 'Nothing playing yet'}
-                </h3>
-                <p className="text-xs sm:text-sm truncate mt-0.5" style={{ color: 'var(--mut)' }}>
-                  {nowPlaying ? nowPlaying.track.artist : 'Choose a Speed dial tile or upload audio'}
-                </p>
-              </div>
-              {nowPlaying && (
-                <button
-                  type="button"
-                  onClick={() => toggleLike(nowPlaying.track)}
-                  aria-label={isLiked(nowPlaying.track.id) ? 'Remove from Liked' : 'Add to Liked'}
-                  className="w-10 h-10 rounded-full grid place-items-center border shrink-0"
-                  style={{
-                    background: isLiked(nowPlaying.track.id) ? 'var(--soft)' : 'var(--hero)',
-                    borderColor: 'var(--line)',
-                    color: isLiked(nowPlaying.track.id) ? 'var(--acc)' : 'var(--mut)',
-                  }}
-                >
-                  <Heart
-                    className="w-4 h-4"
-                    fill={isLiked(nowPlaying.track.id) ? 'currentColor' : 'none'}
-                  />
-                </button>
-              )}
-            </div>
-
-            {/* Scrubber */}
-            <div className="space-y-1.5">
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, Math.floor(nowPlaying?.duration || 100))}
-                value={Math.min(
-                  Math.max(1, Math.floor(nowPlaying?.duration || 100)),
-                  Math.floor(nowPlaying?.current || 0)
-                )}
-                disabled={!nowPlaying || nowPlaying.mode === 'standalone'}
-                onChange={(e) => handleDeckSeek(Number(e.target.value))}
-                aria-label="Seek track position"
-                className="w-full accent-[var(--acc)] disabled:opacity-45"
-              />
-              <div className="flex items-center justify-between text-[11px] font-bold tabular-nums" style={{ color: 'var(--mut)' }}>
-                <span>{formatDuration(nowPlaying?.current || 0)}</span>
-                <span>{formatDuration(nowPlaying?.duration || 0)}</span>
-              </div>
-            </div>
-
-            {/* Main Transport Controls */}
-            <div className="flex items-center justify-center gap-4">
-              <button
-                type="button"
-                onClick={handleSkipPrev}
-                disabled={!activeRoom}
-                aria-label="Previous track"
-                className="w-11 h-11 rounded-full grid place-items-center border disabled:opacity-40"
-                style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-              >
-                <SkipBack className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleDeckPlayPause}
-                disabled={!nowPlaying}
-                aria-label={nowPlaying?.isPlaying ? 'Pause' : 'Play'}
-                className="w-14 h-14 rounded-full grid place-items-center shadow-lg transition-transform active:scale-95 disabled:opacity-45"
-                style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
-              >
-                {nowPlaying?.isPlaying ? (
-                  <Pause className="w-6 h-6" />
-                ) : (
-                  <Play className="w-6 h-6 translate-x-[1px]" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSkipNext}
-                disabled={!activeRoom}
-                aria-label="Next track"
-                className="w-11 h-11 rounded-full grid place-items-center border disabled:opacity-40"
-                style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-              >
-                <SkipForward className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Volume + Remix DSP Bar */}
-            <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--line)' }}>
-              <div className="flex items-center gap-2.5">
-                <Volume2 className="w-4 h-4 shrink-0" style={{ color: 'var(--mut)' }} />
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={localVolume}
-                  onChange={(e) => setLocalVolume(Number(e.target.value))}
-                  aria-label="Player volume"
-                  className="flex-1 accent-[var(--acc)]"
-                />
-                <span className="text-xs font-bold tabular-nums w-8 text-right" style={{ color: 'var(--mut)' }}>
-                  {localVolume}%
+              <div className="flex items-center gap-2 min-w-0">
+                <Disc3 className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
+                <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--acc)' }}>
+                  Now Playing
                 </span>
               </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="deck-open-remix-btn"
-                  onClick={() => setRemixModalOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl text-xs font-extrabold border"
-                  style={{
-                    background: remixActive ? 'var(--acc)' : 'var(--soft)',
-                    color: remixActive ? 'var(--acc-ink)' : 'var(--acc)',
-                    borderColor: remixActive ? 'var(--acc)' : 'var(--line)',
-                  }}
-                >
-                  <AudioLines className="w-3.5 h-3.5" />
-                  <span className="truncate">{remixActive ? describeActiveRemix(remix) : 'Remix DSP'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHubTab('together')}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl text-xs font-extrabold border"
-                  style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>Queue ({queue.length})</span>
-                </button>
-              </div>
+              <span
+                className="px-2.5 py-1 rounded-full text-[11px] font-bold border truncate"
+                style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--mut)' }}
+              >
+                {playback.videoId && activeRoom
+                  ? `Synced · ${activeRoom.name}`
+                  : standaloneTrack
+                    ? 'YouTube Music'
+                    : 'Ready'}
+              </span>
             </div>
+
+            {playback.videoId ? (
+              /* Synchronized Listen Together Room Deck with Live YouTube Player */
+              <div className="space-y-4">
+                <YouTubePlayer
+                  playback={playback}
+                  getServerNow={getServerNow}
+                  onUserPlay={handleUserPlay}
+                  onUserPause={handleUserPause}
+                  onTrackEnded={handleTrackEnded}
+                  onProgressTick={handleProgressTick}
+                  onSkipNext={handleSkipNext}
+                />
+
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p data-testid="now-playing-title" className="text-base font-extrabold leading-snug truncate">
+                      {playback.title || 'Synchronized Track'}
+                    </p>
+                    <p className="text-xs font-semibold truncate mt-0.5" style={{ color: 'var(--mut)' }}>
+                      {playback.channelTitle || activeRoom?.name || 'Listen Together'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleLike({
+                        id: `yt_${playback.videoId}`,
+                        videoId: playback.videoId!,
+                        title: playback.title || 'Synchronized Track',
+                        artist: playback.channelTitle || 'YouTube Music',
+                        thumbnail: playback.thumbnail || '',
+                        durationSec: durationSec || playback.durationSec || 0,
+                      })
+                    }
+                    aria-label="Toggle liked song"
+                    className="w-9 h-9 rounded-full grid place-items-center border shrink-0"
+                    style={{
+                      background: isLiked(`yt_${playback.videoId}`) ? 'var(--soft)' : 'var(--hero)',
+                      borderColor: 'var(--line)',
+                      color: isLiked(`yt_${playback.videoId}`) ? 'var(--acc)' : 'var(--mut)',
+                    }}
+                  >
+                    <Heart
+                      className="w-4 h-4"
+                      fill={isLiked(`yt_${playback.videoId}`) ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(durationSec || playback.durationSec || 1))}
+                    value={Math.min(
+                      Math.floor(currentSec),
+                      Math.max(1, Math.floor(durationSec || playback.durationSec || 1))
+                    )}
+                    onChange={(e) => handleSeekCommit(Number(e.target.value))}
+                    aria-label="Seek room playback"
+                    className="w-full accent-[var(--acc)]"
+                  />
+                  <div className="flex items-center justify-between text-[11px] font-bold tabular-nums" style={{ color: 'var(--mut)' }}>
+                    <span>{formatDuration(currentSec)}</span>
+                    <span>{formatDuration(durationSec || playback.durationSec || 0)}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-center gap-4">
+                  <button
+                    type="button"
+                    onClick={handleSkipPrev}
+                    aria-label="Previous track"
+                    className="w-10 h-10 rounded-full grid place-items-center border"
+                    style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="now-playing-toggle-btn"
+                    onClick={handlePlayPause}
+                    aria-label={playback.status === 'playing' ? 'Pause' : 'Play'}
+                    className="w-13 h-13 rounded-full grid place-items-center shadow-lg"
+                    style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                  >
+                    {playback.status === 'playing' ? (
+                      <Pause className="w-6 h-6" />
+                    ) : (
+                      <Play className="w-6 h-6 translate-x-[1px]" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSkipNext}
+                    aria-label="Next track"
+                    className="w-10 h-10 rounded-full grid place-items-center border"
+                    style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRemixModalOpen(true)}
+                    className="px-2.5 py-2 rounded-xl border text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5"
+                    style={{
+                      background: remixActive ? 'var(--soft)' : 'var(--hero)',
+                      borderColor: remixActive ? 'var(--acc)' : 'var(--line)',
+                      color: remixActive ? 'var(--acc)' : 'var(--ink)',
+                    }}
+                  >
+                    <AudioLines className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{remixActive ? describeActiveRemix(remix) : 'Remix'}</span>
+                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setSleepMenuOpen((v) => !v)}
+                      className="w-full px-2.5 py-2 rounded-xl border text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5"
+                      style={{
+                        background: sleepTimerSecLeft > 0 ? 'var(--soft)' : 'var(--hero)',
+                        borderColor: sleepTimerSecLeft > 0 ? 'var(--acc)' : 'var(--line)',
+                        color: sleepTimerSecLeft > 0 ? 'var(--acc)' : 'var(--ink)',
+                      }}
+                    >
+                      <Moon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {sleepTimerSecLeft > 0 ? formatSleepTimer(sleepTimerSecLeft) : 'Sleep'}
+                      </span>
+                    </button>
+                    {sleepMenuOpen && (
+                      <div
+                        className="glass-popover absolute bottom-full mb-2 right-0 w-44 rounded-2xl p-2 z-30 space-y-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {[15, 30, 45, 60, 0].map((min) => (
+                          <button
+                            key={min}
+                            type="button"
+                            onClick={() => {
+                              setSleepTimerMinutes(min);
+                              setSleepMenuOpen(false);
+                            }}
+                            className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-[var(--soft)]"
+                          >
+                            {min === 0 ? 'Turn off timer' : `${min} minutes`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHubTab('together')}
+                    className="px-2.5 py-2 rounded-xl border text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5"
+                    style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Queue ({queue.length})</span>
+                  </button>
+                </div>
+              </div>
+            ) : standaloneTrack && standaloneTrack.videoId ? (
+              /* Standalone Playable YouTube IFrame Deck */
+              <StandaloneYouTubeDeck
+                track={standaloneTrack}
+                hasPrev={standaloneQueue.length > 1}
+                hasNext={standaloneQueue.length > 1}
+                onPrev={handleStandalonePrev}
+                onNext={handleStandaloneNext}
+                onOpenTogether={() => setHubTab('together')}
+                inRoom={Boolean(activeRoom)}
+              />
+            ) : (
+              /* Ready / Empty Now Playing State — 100% YouTube Music focused */
+              <div className="py-8 text-center space-y-3.5">
+                <div
+                  className="w-16 h-16 mx-auto rounded-2xl grid place-items-center"
+                  style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+                >
+                  <Youtube className="w-8 h-8 text-red-500" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-base font-extrabold">Tap any song to play</p>
+                  <p className="text-xs max-w-xs mx-auto leading-relaxed" style={{ color: 'var(--mut)' }}>
+                    Pick a song from Speed dial, Explore, or search YouTube &amp; YouTube Music to stream right here — or jump into Listen Together to sync with your partner.
+                  </p>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2 pt-1">
+                  {homeTracks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => playTrackFromList(homeTracks[0], homeTracks)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold"
+                      style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                    >
+                      <Play className="w-3.5 h-3.5 translate-x-[0.5px]" />
+                      <span>Play top pick</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setHubTab('together')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold border"
+                    style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Listen Together</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </aside>
         </div>
       )}
-
-      {/* Hidden local audio uploader */}
-      <input
-        ref={localAudioInputRef}
-        type="file"
-        accept="audio/*"
-        multiple
-        hidden
-        onChange={(e) => {
-          if (e.target.files?.length) importLocalAudioFiles(e.target.files);
-          e.target.value = '';
-        }}
-      />
     </div>
   );
 }

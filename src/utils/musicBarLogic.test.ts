@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialPlayback, type MusicQueueItem, type RoomPlaybackState } from './musicSyncLogic';
-import { deriveMusicBarState, shouldMountMiniPlayer } from './musicBarLogic';
+import {
+  deriveMusicBarState,
+  shouldMountFloatingYouTubePlayer,
+  shouldMountMiniPlayer,
+} from './musicBarLogic';
 
 function makeQueueItem(id: string, videoId: string, title: string, order: number): MusicQueueItem {
   return {
@@ -142,6 +146,49 @@ test('Persistent Music Bar Logic', async (t) => {
     assert.equal(
       shouldMountMiniPlayer({ isMusicRoomVisible: false, activeRoomId: null, videoId: 'dQw4w9WgXcQ' }),
       false
+    );
+  });
+
+  await t.test('shouldMountFloatingYouTubePlayer selects room or standalone outside Music Hub', () => {
+    assert.equal(
+      shouldMountFloatingYouTubePlayer({
+        isMusicRoomVisible: true,
+        usingLocal: false,
+        activeRoomId: null,
+        roomVideoId: null,
+        standaloneVideoId: 'dQw4w9WgXcQ',
+      }),
+      null
+    );
+    assert.equal(
+      shouldMountFloatingYouTubePlayer({
+        isMusicRoomVisible: false,
+        usingLocal: false,
+        activeRoomId: 'rm_1',
+        roomVideoId: 'aaaaaaaaaaa',
+        standaloneVideoId: 'bbbbbbbbbbb',
+      }),
+      'room'
+    );
+    assert.equal(
+      shouldMountFloatingYouTubePlayer({
+        isMusicRoomVisible: false,
+        usingLocal: false,
+        activeRoomId: null,
+        roomVideoId: null,
+        standaloneVideoId: 'bbbbbbbbbbb',
+      }),
+      'standalone'
+    );
+    assert.equal(
+      shouldMountFloatingYouTubePlayer({
+        isMusicRoomVisible: false,
+        usingLocal: true,
+        activeRoomId: null,
+        roomVideoId: null,
+        standaloneVideoId: 'bbbbbbbbbbb',
+      }),
+      null
     );
   });
 });

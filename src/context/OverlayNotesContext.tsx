@@ -18,6 +18,7 @@ import {
   type OverlayMediaItem,
   type OverlayMediaKind,
   type OverlayNote,
+  type OverlayNoteStyle,
   type OverlayNoteThemeId,
   type OverlayNoteVisibility,
 } from '../utils/overlayNotesLogic';
@@ -42,6 +43,12 @@ import {
 } from '../services/coupleFirestore';
 import { buildSoloSpaceId } from '../utils/coupleFirestoreLogic';
 
+export interface OverlayNoteStyleDraft {
+  noteStyle?: OverlayNoteStyle;
+  cardColor?: string;
+  textColor?: string;
+}
+
 interface OverlayNotesContextValue {
   notes: OverlayNote[];
   loaded: boolean;
@@ -50,10 +57,20 @@ interface OverlayNotesContextValue {
   placingMode: boolean;
   setPlacingMode: (placing: boolean) => void;
   placingTheme: OverlayNoteThemeId | null;
-  startPlacingNote: (theme?: OverlayNoteThemeId) => void;
-  addNoteAt: (x?: number, y?: number, theme?: OverlayNoteThemeId) => OverlayNote;
+  placingStyle: OverlayNoteStyleDraft | null;
+  startPlacingNote: (theme?: OverlayNoteThemeId, styleDraft?: OverlayNoteStyleDraft) => void;
+  addNoteAt: (x?: number, y?: number, theme?: OverlayNoteThemeId, styleDraft?: OverlayNoteStyleDraft) => OverlayNote;
   updateNoteText: (id: string, text: string) => void;
   updateNoteTheme: (id: string, theme: OverlayNoteThemeId) => void;
+  updateNoteAppearance: (
+    id: string,
+    patch: {
+      theme?: OverlayNoteThemeId;
+      noteStyle?: OverlayNoteStyle;
+      cardColor?: string;
+      textColor?: string;
+    }
+  ) => void;
   addMediaFileToNote: (id: string, file: Blob, kind: OverlayMediaKind, name?: string, durationSec?: number) => Promise<boolean>;
   removeMediaFromNote: (id: string, mediaId: string) => void;
   moveNote: (id: string, x: number, y: number) => void;
@@ -78,6 +95,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
   const [trayOpen, setTrayOpen] = useState(false);
   const [placingMode, setPlacingMode] = useState(false);
   const [placingTheme, setPlacingTheme] = useState<OverlayNoteThemeId | null>(null);
+  const [placingStyle, setPlacingStyle] = useState<OverlayNoteStyleDraft | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const textSyncTimersRef = useRef<Map<string, number>>(new Map());
   const notesRef = useRef<OverlayNote[]>(notes);
@@ -226,8 +244,9 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
   }, [clampNotesForViewport]);
 
   const startPlacingNote = useCallback(
-    (theme?: OverlayNoteThemeId) => {
+    (theme?: OverlayNoteThemeId, styleDraft?: OverlayNoteStyleDraft) => {
       setPlacingTheme(theme ?? getDefaultThemeForPartner(activePartner));
+      setPlacingStyle(styleDraft ?? null);
       setPlacingMode(true);
       setTrayOpen(false);
       showToast('Tap anywhere on screen to stick your note');
@@ -236,7 +255,12 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
   );
 
   const addNoteAt = useCallback(
-    (x?: number, y?: number, theme?: OverlayNoteThemeId): OverlayNote => {
+    (
+      x?: number,
+      y?: number,
+      theme?: OverlayNoteThemeId,
+      styleDraft?: OverlayNoteStyleDraft
+    ): OverlayNote => {
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
       const defaultW = Math.min(340, Math.max(270, vw - 28));
@@ -264,6 +288,9 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
           ...createOverlayNote({
             author: activePartner,
             theme: theme ?? getDefaultThemeForPartner(activePartner),
+            noteStyle: styleDraft?.noteStyle,
+            cardColor: styleDraft?.cardColor,
+            textColor: styleDraft?.textColor,
             text: '',
             x: pos.x,
             y: pos.y,
@@ -277,6 +304,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       });
       setPlacingMode(false);
       setPlacingTheme(null);
+      setPlacingStyle(null);
       showToast(`Left a new note as ${user?.displayName || activePartner}`);
 
       void (async () => {
@@ -350,8 +378,16 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
     [activePartner, commitNotes, getIdToken, showToast, user?.uid]
   );
 
-  const updateNoteTheme = useCallback(
-    (id: string, theme: OverlayNoteThemeId) => {
+  const updateNoteAppearance = useCallback(
+    (
+      id: string,
+      patch: {
+        theme?: OverlayNoteThemeId;
+        noteStyle?: OverlayNoteStyle;
+        cardColor?: string;
+        textColor?: string;
+      }
+    ) => {
       const target = notesRef.current.find((n) => n.id === id);
       if (!target || !canEditOverlayNote(target, activePartner, user?.uid)) {
         if (target) showToast(`Only ${target.author} can edit this note`);
@@ -361,7 +397,7 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
       commitNotes((prev) =>
         prev.map((n) => {
           if (n.id !== id) return n;
-          const res = applyOverlayNoteEdit(n, n.author, { theme });
+          const res = applyOverlayNoteEdit(n, n.author, patch);
           return res.allowed ? res.updated : n;
         })
       );
@@ -372,22 +408,29 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
             await editOverlayNoteAuthorFirestore({
               spaceId: activeSpaceIdRef.current,
               noteId: id,
-              patch: { theme },
+              patch,
             });
           } catch (err) {
-            console.error('Firestore edit note theme failed:', err);
+            console.error('Firestore edit note appearance failed:', err);
           }
           return;
         }
         const token = await getIdToken().catch(() => null);
         if (!token) return;
-        const res = await editCoupleNoteRemote(id, { theme }, { token });
+        const res = await editCoupleNoteRemote(id, patch, { token });
         if (!res.ok && res.status === 403) {
           showToast(res.error || 'Only the author can edit this note');
         }
       })();
     },
     [activePartner, commitNotes, getIdToken, showToast, user?.uid]
+  );
+
+  const updateNoteTheme = useCallback(
+    (id: string, theme: OverlayNoteThemeId) => {
+      updateNoteAppearance(id, { theme });
+    },
+    [updateNoteAppearance]
   );
 
   const addMediaFileToNote = useCallback(
@@ -778,10 +821,12 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         placingMode,
         setPlacingMode,
         placingTheme,
+        placingStyle,
         startPlacingNote,
         addNoteAt,
         updateNoteText,
         updateNoteTheme,
+        updateNoteAppearance,
         addMediaFileToNote,
         removeMediaFromNote,
         moveNote,

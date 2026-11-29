@@ -137,6 +137,8 @@ describe('pairingLogic pure rules', () => {
       sharePeriodWithPartner: false,
       generalHealthEnabled: false,
       shareGeneralHealthWithPartner: false,
+      prayersEnabled: false,
+      sharePrayersWithPartner: false,
     });
   });
 });

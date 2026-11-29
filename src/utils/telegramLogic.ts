@@ -32,11 +32,76 @@ export interface TelegramDialogSummary {
 }
 
 export type TelegramMediaKind = 'photo' | 'video' | 'voice' | 'audio' | 'sticker' | 'document' | 'gif' | null;
+export type TelegramWallpaperId = 'clean' | 'doodle' | 'iridescent' | 'glass';
 
 export interface TelegramReactionCount {
   emoji: string;
   count: number;
   chosen: boolean;
+}
+
+export interface TelegramPollOption {
+  index: number;
+  optionKey: string;
+  text: string;
+  voters: number;
+  chosen: boolean;
+  correct?: boolean;
+}
+
+export interface TelegramPollData {
+  id: string;
+  question: string;
+  options: TelegramPollOption[];
+  totalVoters: number;
+  multipleChoice: boolean;
+  closed: boolean;
+  quiz: boolean;
+  anonymous: boolean;
+}
+
+export interface TelegramGeoData {
+  latitude: number;
+  longitude: number;
+  title?: string | null;
+  address?: string | null;
+}
+
+export interface TelegramTopicSummary {
+  id: number;
+  title: string;
+  unreadCount: number;
+  pinned: boolean;
+  closed: boolean;
+  iconColor: number;
+}
+
+export interface TelegramPinnedPreview {
+  id: number;
+  text: string;
+  senderName: string;
+}
+
+export interface TelegramChatInfo {
+  peerId: string;
+  title: string;
+  username: string | null;
+  type: TelegramDialogType;
+  about: string | null;
+  membersCount?: number;
+  muted: boolean;
+  pinnedMessage: TelegramPinnedPreview | null;
+  isForum: boolean;
+  topics: TelegramTopicSummary[];
+}
+
+export interface TelegramSavedGif {
+  id: string;
+  accessHash: string;
+  fileReferenceB64: string;
+  mimeType: string;
+  width: number;
+  height: number;
 }
 
 export interface TelegramMessageItem {
@@ -49,18 +114,27 @@ export interface TelegramMessageItem {
   senderId: string | null;
   replyToMsgId: number | null;
   replyPreviewText?: string | null;
+  topicId?: number | null;
   forwardFromName?: string | null;
   edited: boolean;
+  pinned?: boolean;
   views?: number | null;
   mediaKind: TelegramMediaKind;
   mediaFileName?: string | null;
   mediaMimeType?: string | null;
   mediaSize?: number | null;
   mediaDurationSec?: number | null;
+  poll?: TelegramPollData | null;
+  geo?: TelegramGeoData | null;
   reactions: TelegramReactionCount[];
 }
 
-export type TelegramAuthStep = 'disconnected' | 'awaiting_code' | 'awaiting_password' | 'connected';
+export type TelegramAuthStep =
+  | 'disconnected'
+  | 'awaiting_code'
+  | 'awaiting_qr'
+  | 'awaiting_password'
+  | 'connected';
 
 export interface TelegramStatusPayload {
   configured: boolean;
@@ -69,7 +143,94 @@ export interface TelegramStatusPayload {
   account: TelegramAccountProfile | null;
   pendingPhone?: string | null;
   codeTypeLabel?: string | null;
+  codeDeliveryHint?: string | null;
+  nextTypeLabel?: string | null;
+  canResend?: boolean;
+  resendAvailableAt?: number | null;
   passwordHint?: string | null;
+  qrDataUrl?: string | null;
+  qrExpiresAt?: number | null;
+}
+
+export interface TelegramQrLoginPayload {
+  status: 'pending' | 'connected' | 'awaiting_password' | 'expired';
+  loginUrl?: string;
+  qrDataUrl?: string;
+  expiresAt?: number;
+  telegramStatus?: TelegramStatusPayload;
+}
+
+export interface TelegramSentCodeInfo {
+  codeTypeLabel: string;
+  codeDeliveryHint: string;
+  nextTypeLabel: string | null;
+  canResend: boolean;
+  timeoutSec: number;
+}
+
+export function describeTelegramSentCode(
+  typeClassName: string | null | undefined,
+  nextTypeClassName?: string | null,
+  timeoutSec?: number | null
+): TelegramSentCodeInfo {
+  const type = String(typeClassName || '');
+  const next = String(nextTypeClassName || '');
+  const timeout =
+    Number.isFinite(Number(timeoutSec)) && Number(timeoutSec) > 0
+      ? Math.min(300, Math.round(Number(timeoutSec)))
+      : 60;
+
+  let codeTypeLabel = 'Telegram App or SMS';
+  let codeDeliveryHint =
+    'Check the official "Telegram" chat inside your Telegram app on any logged-in device first, or check your SMS inbox. You can also scan the QR Code to sign in instantly.';
+
+  if (type.includes('App')) {
+    codeTypeLabel = 'Inside your Telegram app (chat from "Telegram")';
+    codeDeliveryHint =
+      'Telegram sent the 5-digit code inside the official "Telegram" service chat on another device where you are already logged in — NOT via SMS. If you do not see it, tap Resend Code or sign in instantly with QR Code.';
+  } else if (type.includes('Fragment')) {
+    codeTypeLabel = 'Fragment SMS';
+    codeDeliveryHint = 'Telegram sent the code via Fragment for your anonymous number.';
+  } else if (type.includes('Sms')) {
+    codeTypeLabel = 'SMS text message';
+    codeDeliveryHint = 'Check your phone SMS messages for a 5-digit Telegram login code. Delivery can take up to 60 seconds.';
+  } else if (type.includes('Call')) {
+    codeTypeLabel = 'Phone call';
+    codeDeliveryHint = 'Answer or check the incoming Telegram verification call on your phone.';
+  } else if (type.includes('Email')) {
+    codeTypeLabel = 'Email verification';
+    codeDeliveryHint = 'Check the email address linked to your Telegram account for the login code.';
+  }
+
+  let nextTypeLabel: string | null = null;
+  if (next.includes('Fragment')) nextTypeLabel = 'Fragment SMS';
+  else if (next.includes('Sms')) nextTypeLabel = 'SMS text message';
+  else if (next.includes('Call')) nextTypeLabel = 'Phone call';
+  else if (next.includes('Email')) nextTypeLabel = 'Email code';
+
+  return {
+    codeTypeLabel,
+    codeDeliveryHint,
+    nextTypeLabel,
+    canResend: Boolean(nextTypeLabel) || type.includes('App') || type.includes('Sms'),
+    timeoutSec: timeout,
+  };
+}
+
+export function extractTelegramMigrateDc(rawError: string | null | undefined): number | null {
+  const match = String(rawError || '').match(/(?:PHONE|NETWORK|USER|FILE|AUTH_TOKEN)_MIGRATE_(\d+)/i);
+  if (!match) return null;
+  const dcId = Number.parseInt(match[1], 10);
+  return Number.isFinite(dcId) && dcId >= 1 && dcId <= 10 ? dcId : null;
+}
+
+export function buildTelegramQrLoginUrl(tokenBytes: Uint8Array | Buffer): string {
+  const b64url = Buffer.from(tokenBytes)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `tg://login?token=${b64url}`;
 }
 
 export const TELEGRAM_MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -113,6 +274,105 @@ export function isValidTelegramPeerId(raw: string): boolean {
   const clean = String(raw || '').trim();
   // Numeric Telegram peer IDs (positive user IDs, negative group/supergroup/channel IDs) or @username
   return /^-?\d{1,20}$/.test(clean) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(clean);
+}
+
+export function isValidTelegramAvatarTarget(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  return clean === 'me' || isValidTelegramPeerId(clean);
+}
+
+export function normalizeEmojiInput(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F\s]+/g, '')
+    .trim()
+    .slice(0, 24);
+}
+
+export function isValidEmojiReaction(raw: string): boolean {
+  const clean = normalizeEmojiInput(raw);
+  if (!clean) return true; // Empty string clears a user's reaction on a message
+  // Must contain at least one Extended_Pictographic / emoji presentation character or regional indicator
+  return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3/u.test(clean);
+}
+
+export function validateTelegramPollInput(opts: {
+  question: string;
+  options: string[];
+  multipleChoice?: boolean;
+  anonymous?: boolean;
+  quiz?: boolean;
+  correctIndex?: number | null;
+}):
+  | {
+      ok: true;
+      question: string;
+      options: string[];
+      multipleChoice: boolean;
+      anonymous: boolean;
+      quiz: boolean;
+      correctIndex: number | null;
+    }
+  | { ok: false; error: string } {
+  const question = String(opts.question || '').trim().slice(0, 255);
+  if (!question) {
+    return { ok: false, error: 'Poll question is required.' };
+  }
+  const cleanOptions = (Array.isArray(opts.options) ? opts.options : [])
+    .map((o) => String(o || '').trim().slice(0, 100))
+    .filter(Boolean)
+    .slice(0, 10);
+  if (cleanOptions.length < 2) {
+    return { ok: false, error: 'Provide at least 2 non-empty poll options.' };
+  }
+  const quiz = Boolean(opts.quiz);
+  const multipleChoice = quiz ? false : Boolean(opts.multipleChoice);
+  const anonymous = opts.anonymous !== false;
+  let correctIndex: number | null = null;
+  if (quiz) {
+    if (
+      typeof opts.correctIndex !== 'number' ||
+      !Number.isInteger(opts.correctIndex) ||
+      opts.correctIndex < 0 ||
+      opts.correctIndex >= cleanOptions.length
+    ) {
+      return { ok: false, error: 'Select the correct answer option for Quiz mode.' };
+    }
+    correctIndex = opts.correctIndex;
+  }
+  return {
+    ok: true,
+    question,
+    options: cleanOptions,
+    multipleChoice,
+    anonymous,
+    quiz,
+    correctIndex,
+  };
+}
+
+export function validateTelegramGeoInput(
+  rawLat: unknown,
+  rawLng: unknown
+): { ok: true; latitude: number; longitude: number } | { ok: false; error: string } {
+  const lat = Number(rawLat);
+  const lng = Number(rawLng);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    return { ok: false, error: 'Latitude must be between -90 and 90.' };
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    return { ok: false, error: 'Longitude must be between -180 and 180.' };
+  }
+  return { ok: true, latitude: lat, longitude: lng };
+}
+
+export function formatTelegramChecklistText(title: string, items: string[]): string {
+  const cleanTitle = String(title || '').trim().slice(0, 120) || 'Checklist';
+  const cleanItems = items
+    .map((x) => String(x || '').trim().slice(0, 160))
+    .filter(Boolean)
+    .slice(0, 30);
+  if (cleanItems.length === 0) return '';
+  return `☑️ ${cleanTitle}\n${cleanItems.map((item) => `☐ ${item}`).join('\n')}`;
 }
 
 export function isSafeHttpUrl(url: string): boolean {

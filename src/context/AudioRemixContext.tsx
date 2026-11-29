@@ -35,6 +35,13 @@ import {
 
 const REMIX_STORAGE_KEY = 'ss-audio-remix-v1';
 const LIBRARY_STORAGE_PREFIX = 'ss-music-lib-v1:';
+const MUSIC_ONLY_STORAGE_KEY = 'ss-music-only-v1';
+
+export type StandaloneControlCommand =
+  | { type: 'play'; seq: number }
+  | { type: 'pause'; seq: number }
+  | { type: 'toggle'; seq: number }
+  | { type: 'seek'; sec: number; seq: number };
 
 interface AudioRemixContextValue {
   // Remix DSP state
@@ -70,6 +77,27 @@ interface AudioRemixContextValue {
   playHubTrack: (track: HubTrack) => void;
   standaloneTrack: HubTrack | null;
   setStandaloneTrack: (track: HubTrack | null) => void;
+  standaloneQueue: HubTrack[];
+  setStandaloneQueue: (tracks: HubTrack[]) => void;
+  standaloneIsPlaying: boolean;
+  setStandaloneIsPlaying: (playing: boolean) => void;
+  standaloneCurrentSec: number;
+  setStandaloneCurrentSec: (sec: number) => void;
+  standaloneDurationSec: number;
+  setStandaloneDurationSec: (sec: number) => void;
+  standaloneCommand: StandaloneControlCommand | null;
+  dispatchStandaloneCommand: (cmd: { type: 'play' | 'pause' | 'toggle' | 'seek'; sec?: number }) => void;
+  playStandaloneNext: () => void;
+  playStandalonePrev: () => void;
+
+  // Music Only (audio-focused overlay) & Floating Window visibility
+  musicOnly: boolean;
+  setMusicOnly: (v: boolean) => void;
+  toggleMusicOnly: () => void;
+  floatingHidden: boolean;
+  setFloatingHidden: (v: boolean) => void;
+  floatingEdge: 'left' | 'right' | 'bottom';
+  setFloatingEdge: (edge: 'left' | 'right' | 'bottom') => void;
 
   // Library, Likes, Playlists, Listening Stats
   library: MusicLibraryState;
@@ -79,6 +107,7 @@ interface AudioRemixContextValue {
   createPlaylist: (name: string, description?: string, tracks?: HubTrack[], sourceUrl?: string) => void;
   addToPlaylist: (playlistId: string, track: HubTrack) => void;
   deletePlaylist: (playlistId: string) => void;
+  recordStandaloneSeconds: (seconds: number) => void;
 
   // Sleep Timer & Expanded Player Drawer
   sleepTimerSecLeft: number;
@@ -135,12 +164,61 @@ export function AudioRemixProvider({ children }: { children: React.ReactNode }) 
   const [localDurationSec, setLocalDurationSec] = useState(0);
   const [localVolume, setLocalVolumeState] = useState(85);
   const [standaloneTrack, setStandaloneTrack] = useState<HubTrack | null>(null);
+  const [standaloneQueue, setStandaloneQueue] = useState<HubTrack[]>([]);
+  const [standaloneIsPlaying, setStandaloneIsPlaying] = useState(false);
+  const [standaloneCurrentSec, setStandaloneCurrentSec] = useState(0);
+  const [standaloneDurationSec, setStandaloneDurationSec] = useState(0);
+  const [standaloneCommand, setStandaloneCommand] = useState<StandaloneControlCommand | null>(null);
+  const commandSeqRef = useRef(0);
+
+  const [musicOnly, setMusicOnlyState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MUSIC_ONLY_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [floatingHidden, setFloatingHidden] = useState(false);
+  const [floatingEdge, setFloatingEdge] = useState<'left' | 'right' | 'bottom'>('right');
 
   // Library & stats
   const [library, setLibrary] = useState<MusicLibraryState>(() => loadStoredLibrary(user?.uid));
 
   // Sleep timer
   const [sleepTimerSecLeft, setSleepTimerSecLeft] = useState(0);
+
+  const setMusicOnly = useCallback((next: boolean) => {
+    setMusicOnlyState(next);
+    try {
+      localStorage.setItem(MUSIC_ONLY_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const toggleMusicOnly = useCallback(() => {
+    setMusicOnlyState((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(MUSIC_ONLY_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const dispatchStandaloneCommand = useCallback(
+    (cmd: { type: 'play' | 'pause' | 'toggle' | 'seek'; sec?: number }) => {
+      commandSeqRef.current += 1;
+      if (cmd.type === 'seek') {
+        setStandaloneCommand({ type: 'seek', sec: cmd.sec ?? 0, seq: commandSeqRef.current });
+      } else {
+        setStandaloneCommand({ type: cmd.type, seq: commandSeqRef.current });
+      }
+    },
+    []
+  );
 
   // Reload library per user
   useEffect(() => {
@@ -455,12 +533,31 @@ export function AudioRemixProvider({ children }: { children: React.ReactNode }) 
           source: 'youtube',
         });
         setStandaloneTrack(null);
+        setStandaloneIsPlaying(false);
       } else {
+        setStandaloneCurrentSec(0);
+        setStandaloneDurationSec(track.durationSec || 0);
         setStandaloneTrack(track);
       }
     },
     [activeRoom, handlePlayNow, playLocalTrack]
   );
+
+  const playStandaloneNext = useCallback(() => {
+    if (standaloneQueue.length === 0 || !standaloneTrack) return;
+    const idx = standaloneQueue.findIndex((t) => t.videoId === standaloneTrack.videoId);
+    const nextIdx = idx >= 0 ? (idx + 1) % standaloneQueue.length : 0;
+    const next = standaloneQueue[nextIdx];
+    if (next) playHubTrack(next);
+  }, [standaloneQueue, standaloneTrack, playHubTrack]);
+
+  const playStandalonePrev = useCallback(() => {
+    if (standaloneQueue.length === 0 || !standaloneTrack) return;
+    const idx = standaloneQueue.findIndex((t) => t.videoId === standaloneTrack.videoId);
+    const prevIdx = idx > 0 ? idx - 1 : Math.max(0, standaloneQueue.length - 1);
+    const prev = standaloneQueue[prevIdx];
+    if (prev) playHubTrack(prev);
+  }, [standaloneQueue, standaloneTrack, playHubTrack]);
 
   // Library actions
   const isLiked = useCallback((trackId: string) => isTrackLiked(library, trackId), [library]);
@@ -502,6 +599,12 @@ export function AudioRemixProvider({ children }: { children: React.ReactNode }) 
     [showToast]
   );
 
+  const recordStandaloneSeconds = useCallback((seconds: number) => {
+    if (seconds > 0) {
+      setLibrary((prev) => addListeningSeconds(prev, seconds));
+    }
+  }, []);
+
   const stats = useMemo(() => getListeningStats(library), [library]);
   const remixActive = useMemo(() => isRemixActive(remix), [remix]);
 
@@ -536,6 +639,25 @@ export function AudioRemixProvider({ children }: { children: React.ReactNode }) 
         playHubTrack,
         standaloneTrack,
         setStandaloneTrack,
+        standaloneQueue,
+        setStandaloneQueue,
+        standaloneIsPlaying,
+        setStandaloneIsPlaying,
+        standaloneCurrentSec,
+        setStandaloneCurrentSec,
+        standaloneDurationSec,
+        setStandaloneDurationSec,
+        standaloneCommand,
+        dispatchStandaloneCommand,
+        playStandaloneNext,
+        playStandalonePrev,
+        musicOnly,
+        setMusicOnly,
+        toggleMusicOnly,
+        floatingHidden,
+        setFloatingHidden,
+        floatingEdge,
+        setFloatingEdge,
         library,
         stats,
         isLiked,
@@ -543,6 +665,7 @@ export function AudioRemixProvider({ children }: { children: React.ReactNode }) 
         createPlaylist,
         addToPlaylist,
         deletePlaylist,
+        recordStandaloneSeconds,
         sleepTimerSecLeft,
         setSleepTimerMinutes,
         expandedPlayerOpen,

@@ -199,8 +199,8 @@ service cloud.firestore {
           'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'author', 'authorUid', 'memberUids', 'theme', 'text', 'media',
-          'x', 'y', 'width', 'height', 'zIndex',
+          'id', 'author', 'authorUid', 'memberUids', 'theme', 'noteStyle', 'cardColor', 'textColor',
+          'text', 'media', 'x', 'y', 'width', 'height', 'zIndex',
           'layoutByPartner', 'visibilityByPartner',
           'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
         ])
@@ -213,6 +213,9 @@ service cloud.firestore {
         && isValidId(data.memberUids[0])
         && (data.memberUids.size() == 1 || (isValidId(data.memberUids[1]) && data.memberUids[0] != data.memberUids[1]))
         && data.theme is string && data.theme.size() >= 1 && data.theme.size() <= 40
+        && (!('noteStyle' in data) || data.noteStyle in ['stationery', 'glass', 'sticky'])
+        && (!('cardColor' in data) || (data.cardColor is string && data.cardColor.size() <= 16 && (data.cardColor == '' || data.cardColor.matches('^#[0-9a-fA-F]{6}$'))))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 16 && (data.textColor == '' || data.textColor.matches('^#[0-9a-fA-F]{6}$'))))
         && data.text is string && data.text.size() <= 2000
         && data.media is list && data.media.size() <= 8
         && data.x is number && data.y is number
@@ -484,7 +487,7 @@ service cloud.firestore {
             (
               existing().authorUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'text', 'theme', 'media', 'x', 'y', 'width', 'height', 'zIndex',
+                'text', 'theme', 'noteStyle', 'cardColor', 'textColor', 'media', 'x', 'y', 'width', 'height', 'zIndex',
                 'layoutByPartner', 'visibilityByPartner', 'updatedAtMs', 'updatedAt'
               ])
             )

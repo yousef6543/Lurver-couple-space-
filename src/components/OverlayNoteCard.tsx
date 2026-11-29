@@ -18,11 +18,18 @@ import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import {
+  NOTE_CARD_COLORS,
+  NOTE_TEXT_COLORS,
   OVERLAY_NOTE_MAX_TEXT,
+  OVERLAY_NOTE_STYLES,
   OVERLAY_NOTE_THEMES,
   canEditOverlayNote,
   getNoteLayoutForPartner,
   getOverlayThemeMeta,
+  hexToRgba,
+  isDarkHexColor,
+  normalizeHexColor,
+  normalizeNoteStyle,
   type OverlayMediaItem,
   type OverlayNote,
 } from '../utils/overlayNotesLogic';
@@ -39,7 +46,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
   const authorLabel = resolveSlotLabel(note.author);
   const {
     updateNoteText,
-    updateNoteTheme,
+    updateNoteAppearance,
     addMediaFileToNote,
     removeMediaFromNote,
     moveNote,
@@ -54,6 +61,32 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
 
   const editable = canEditOverlayNote(note, activePartner, user?.uid);
   const theme = getOverlayThemeMeta(note.theme);
+  const noteStyle = normalizeNoteStyle(note.noteStyle);
+  const customCardColor = normalizeHexColor(note.cardColor);
+  const customTextColor = normalizeHexColor(note.textColor);
+
+  const effectiveCardColor =
+    customCardColor ||
+    (noteStyle === 'sticky' ? '#fff59d' : noteStyle === 'glass' ? '#ffffff' : '');
+  const darkSurface =
+    noteStyle !== 'stationery' && isDarkHexColor(effectiveCardColor);
+  const effectiveInk =
+    customTextColor ||
+    (noteStyle === 'stationery'
+      ? theme.inkColor
+      : darkSurface
+        ? '#f9fafb'
+        : '#2d2428');
+  const effectiveMuted =
+    customTextColor
+      ? hexToRgba(customTextColor, 0.72)
+      : noteStyle === 'stationery'
+        ? theme.mutedColor
+        : darkSurface
+          ? 'rgba(229, 231, 235, 0.76)'
+          : 'rgba(65, 45, 52, 0.68)';
+  const effectiveAccent =
+    customTextColor || (darkSurface ? '#f9a8d4' : theme.accentColor);
 
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -254,10 +287,15 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
   const imageItems = note.media.filter((m) => m.kind === 'image');
   const audioItems = note.media.filter((m) => m.kind === 'voice' || m.kind === 'audio');
 
+  const isStationery = noteStyle === 'stationery';
+  const isGlass = noteStyle === 'glass';
+  const isSticky = noteStyle === 'sticky';
+
   return (
     <article
       data-testid={`overlay-note-${note.id}`}
       data-author={note.author}
+      data-note-style={noteStyle}
       data-editable={editable ? 'true' : 'false'}
       onPointerDown={() => bringToFront(note.id)}
       className="fixed pointer-events-auto select-none drop-shadow-[0_18px_36px_rgba(32,16,22,0.28)]"
@@ -269,39 +307,89 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         zIndex: 40 + layout.zIndex,
       }}
     >
-      {/* Uploaded Stationery Frame Backdrop */}
-      <img
-        src={theme.imageUrl}
-        alt=""
-        aria-hidden="true"
-        draggable={false}
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
-      />
+      {/* Backdrop by Note Style */}
+      {isStationery && (
+        <>
+          <img
+            src={theme.imageUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+          />
+          {customCardColor && (
+            <div
+              className="absolute left-[14%] right-[12%] top-[28%] bottom-[14%] rounded-2xl pointer-events-none"
+              style={{ background: hexToRgba(customCardColor, 0.72) }}
+            />
+          )}
+        </>
+      )}
 
-      {/* Top Drag & Action Strip (Positioned cleanly in the upper gingham strip without covering top-left sticker) */}
+      {isGlass && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-[24px] pointer-events-none border shadow-2xl"
+          style={{
+            background: hexToRgba(effectiveCardColor || '#ffffff', darkSurface ? 0.58 : 0.42),
+            backdropFilter: 'blur(22px) saturate(1.45)',
+            WebkitBackdropFilter: 'blur(22px) saturate(1.45)',
+            borderColor: darkSurface ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.62)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.55), 0 18px 40px rgba(15, 10, 28, 0.24)',
+          }}
+        />
+      )}
+
+      {isSticky && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none border"
+          style={{
+            background: `linear-gradient(165deg, ${effectiveCardColor || '#fff59d'} 0%, ${effectiveCardColor || '#fff59d'} 88%, rgba(0,0,0,0.06) 100%)`,
+            borderRadius: '6px 18px 4px 26px',
+            borderColor: darkSurface ? 'rgba(255,255,255,0.18)' : 'rgba(110, 88, 35, 0.18)',
+            boxShadow: '0 14px 30px rgba(24, 18, 12, 0.24)',
+          }}
+        >
+          {/* Decorative masking tape tab */}
+          <div
+            className="absolute -top-2 left-1/2 -translate-x-1/2 w-16 h-4 rounded-sm opacity-70"
+            style={{ background: 'rgba(255, 252, 235, 0.72)', border: '1px solid rgba(130, 110, 70, 0.18)' }}
+          />
+          {/* Subtle bottom-left curl accent */}
+          <div
+            className="absolute bottom-0 left-0 w-7 h-7 pointer-events-none"
+            style={{
+              background: 'linear-gradient(45deg, transparent 50%, rgba(0,0,0,0.09) 50%)',
+              borderBottomLeftRadius: '26px',
+            }}
+          />
+        </div>
+      )}
+
+      {/* Top Drag & Action Strip */}
       <div
         data-testid={`overlay-note-drag-${note.id}`}
         onPointerDown={handleDragPointerDown}
         onPointerMove={handleDragPointerMove}
         onPointerUp={handleDragPointerUp}
         onPointerCancel={handleDragPointerUp}
-        className="absolute top-[4.5%] left-[21%] right-[9%] flex items-center justify-between gap-1 px-2.5 py-1 rounded-full cursor-grab active:cursor-grabbing shadow-sm backdrop-blur-sm touch-none z-20"
+        className={`absolute flex items-center justify-between gap-1 px-2.5 py-1 rounded-full cursor-grab active:cursor-grabbing shadow-sm backdrop-blur-sm touch-none z-20 ${
+          isStationery ? 'top-[4.5%] left-[21%] right-[9%]' : 'top-3 left-3 right-3'
+        }`}
         style={{
-          background: 'rgba(255, 252, 248, 0.94)',
-          color: theme.inkColor,
-          border: '1px solid rgba(74, 34, 42, 0.12)',
+          background: darkSurface ? 'rgba(25, 22, 38, 0.72)' : 'rgba(255, 252, 248, 0.88)',
+          color: darkSurface ? '#f9fafb' : theme.inkColor,
+          border: darkSurface ? '1px solid rgba(255,255,255,0.16)' : '1px solid rgba(74, 34, 42, 0.12)',
         }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 shrink-0 opacity-60" />
-          <span className="text-[11px] font-extrabold truncate">
-            {authorLabel}
-          </span>
+          <span className="text-[11px] font-extrabold truncate">{authorLabel}</span>
           {!editable && (
             <span
-              className="inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0"
-              style={{ color: theme.mutedColor }}
+              className="inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0 opacity-75"
               title={`Read-only note from ${authorLabel}`}
             >
               <Lock className="w-2.5 h-2.5" />
@@ -314,11 +402,12 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
           {editable && (
             <button
               type="button"
+              data-testid={`overlay-note-style-btn-${note.id}`}
               onClick={() => setThemePickerOpen((o) => !o)}
-              aria-label="Change note stationery"
-              title="Change stationery frame"
+              aria-label="Customize note style and colors"
+              title="Style, card color & text color"
               className="w-6 h-6 rounded-full grid place-items-center transition-colors hover:bg-black/10"
-              style={{ color: theme.accentColor }}
+              style={{ color: darkSurface ? '#f9a8d4' : theme.accentColor }}
             >
               <Palette className="w-3.5 h-3.5" />
             </button>
@@ -329,7 +418,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
             aria-label="Mark note read and hide"
             title="Mark as Read (hide from screen)"
             className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold transition-colors hover:bg-black/10"
-            style={{ color: theme.accentColor }}
+            style={{ color: darkSurface ? '#f9a8d4' : theme.accentColor }}
           >
             <CheckCheck className="w-3 h-3" />
             <span>Read</span>
@@ -340,7 +429,6 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
             aria-label="Save note for later and hide"
             title="Save for Later (hide from screen)"
             className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold transition-colors hover:bg-black/10"
-            style={{ color: theme.inkColor }}
           >
             <Bookmark className="w-3 h-3" />
             <span>Later</span>
@@ -351,7 +439,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
               onClick={() => deleteNote(note.id)}
               aria-label="Delete note"
               title="Delete note"
-              className="w-6 h-6 rounded-full grid place-items-center transition-colors hover:bg-red-500/15 text-red-700"
+              className="w-6 h-6 rounded-full grid place-items-center transition-colors hover:bg-red-500/15 text-red-500"
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -359,64 +447,208 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         </div>
       </div>
 
-      {/* Stationery Theme Picker Popover (Author Only) */}
+      {/* Style, Card Color, Text Color & Stationery Picker Popover (Author Only) */}
       {editable && themePickerOpen && (
         <div
-          className="absolute top-[16%] left-[12%] right-[12%] z-30 p-2 rounded-2xl shadow-xl border backdrop-blur-md"
+          data-testid={`overlay-note-style-popover-${note.id}`}
+          className={`absolute z-30 p-3 rounded-2xl shadow-2xl border backdrop-blur-md space-y-2.5 max-h-[75%] overflow-y-auto ${
+            isStationery ? 'top-[15%] left-[8%] right-[8%]' : 'top-12 left-3 right-3'
+          }`}
           style={{
-            background: 'rgba(255, 253, 250, 0.97)',
-            borderColor: 'rgba(74, 34, 42, 0.14)',
-            color: theme.inkColor,
+            background: 'rgba(255, 253, 250, 0.98)',
+            borderColor: 'rgba(74, 34, 42, 0.16)',
+            color: '#2d2428',
           }}
         >
-          <div className="flex items-center justify-between px-1 pb-1.5">
-            <span className="text-[11px] font-extrabold">Choose note stationery</span>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-extrabold">Style &amp; Colors</span>
             <button
               type="button"
               onClick={() => setThemePickerOpen(false)}
-              aria-label="Close stationery picker"
+              aria-label="Close style picker"
               className="w-5 h-5 rounded-full grid place-items-center hover:bg-black/10"
             >
               <X className="w-3 h-3" />
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {OVERLAY_NOTE_THEMES.map((t) => {
-              const active = t.id === note.theme;
+
+          {/* Note Style Switcher */}
+          <div className="grid grid-cols-3 gap-1">
+            {OVERLAY_NOTE_STYLES.map((st) => {
+              const active = noteStyle === st.id;
               return (
                 <button
-                  key={t.id}
+                  key={st.id}
                   type="button"
-                  onClick={() => {
-                    updateNoteTheme(note.id, t.id);
-                    setThemePickerOpen(false);
-                  }}
-                  className="p-1 rounded-xl border text-center transition-transform hover:scale-[1.03]"
+                  data-testid={`note-style-option-${st.id}`}
+                  onClick={() => updateNoteAppearance(note.id, { noteStyle: st.id })}
+                  className="px-2 py-1.5 rounded-xl border text-[11px] font-extrabold transition-colors"
                   style={{
-                    borderColor: active ? t.accentColor : 'rgba(0,0,0,0.1)',
-                    background: active ? 'rgba(255,235,240,0.7)' : 'white',
+                    background: active ? theme.accentColor : '#ffffff',
+                    color: active ? '#ffffff' : '#2d2428',
+                    borderColor: active ? theme.accentColor : 'rgba(0,0,0,0.12)',
                   }}
                 >
-                  <img
-                    src={t.imageUrl}
-                    alt={t.label}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-11 object-contain mx-auto"
-                  />
-                  <span className="block text-[10px] font-bold truncate mt-0.5">{t.label}</span>
+                  {st.label}
                 </button>
               );
             })}
           </div>
+
+          {/* Card Color Swatches */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-70">
+                Card Color
+              </span>
+              {customCardColor && (
+                <button
+                  type="button"
+                  onClick={() => updateNoteAppearance(note.id, { cardColor: '' })}
+                  className="text-[10px] font-bold underline opacity-75"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {NOTE_CARD_COLORS.map((c) => {
+                const selected = customCardColor === c.hex;
+                return (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.label}
+                    aria-label={`Card color ${c.label}`}
+                    onClick={() => updateNoteAppearance(note.id, { cardColor: c.hex })}
+                    className="w-6 h-6 rounded-full border transition-transform hover:scale-110"
+                    style={{
+                      background: c.hex,
+                      borderColor: selected ? theme.accentColor : 'rgba(0,0,0,0.22)',
+                      boxShadow: selected ? `0 0 0 2px ${theme.accentColor}` : undefined,
+                    }}
+                  />
+                );
+              })}
+              <label
+                className="w-6 h-6 rounded-full border grid place-items-center cursor-pointer text-[10px] font-extrabold bg-white"
+                style={{ borderColor: 'rgba(0,0,0,0.22)' }}
+                title="Custom card color"
+              >
+                +
+                <input
+                  type="color"
+                  value={customCardColor || '#fff59d'}
+                  onChange={(e) => updateNoteAppearance(note.id, { cardColor: e.target.value })}
+                  className="sr-only"
+                  aria-label="Custom card color picker"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Text Color Swatches */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-70">
+                Text Color
+              </span>
+              {customTextColor && (
+                <button
+                  type="button"
+                  onClick={() => updateNoteAppearance(note.id, { textColor: '' })}
+                  className="text-[10px] font-bold underline opacity-75"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {NOTE_TEXT_COLORS.map((c) => {
+                const selected = customTextColor === c.hex;
+                return (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.label}
+                    aria-label={`Text color ${c.label}`}
+                    onClick={() => updateNoteAppearance(note.id, { textColor: c.hex })}
+                    className="w-6 h-6 rounded-full border transition-transform hover:scale-110 flex items-center justify-center text-[10px] font-extrabold"
+                    style={{
+                      background: c.hex,
+                      color: isDarkHexColor(c.hex) ? '#ffffff' : '#1f2937',
+                      borderColor: selected ? theme.accentColor : 'rgba(0,0,0,0.22)',
+                      boxShadow: selected ? `0 0 0 2px ${theme.accentColor}` : undefined,
+                    }}
+                  >
+                    A
+                  </button>
+                );
+              })}
+              <label
+                className="w-6 h-6 rounded-full border grid place-items-center cursor-pointer text-[10px] font-extrabold bg-white"
+                style={{ borderColor: 'rgba(0,0,0,0.22)' }}
+                title="Custom text color"
+              >
+                +
+                <input
+                  type="color"
+                  value={customTextColor || '#2d2428'}
+                  onChange={(e) => updateNoteAppearance(note.id, { textColor: e.target.value })}
+                  className="sr-only"
+                  aria-label="Custom text color picker"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Stationery Frames (auto-switches style to stationery when chosen) */}
+          <div className="space-y-1">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-70">
+              Stationery Frame
+            </span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {OVERLAY_NOTE_THEMES.map((t) => {
+                const active = isStationery && t.id === note.theme;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      updateNoteAppearance(note.id, {
+                        noteStyle: 'stationery',
+                        theme: t.id,
+                      });
+                    }}
+                    className="p-1 rounded-xl border text-center transition-transform hover:scale-[1.03]"
+                    style={{
+                      borderColor: active ? t.accentColor : 'rgba(0,0,0,0.1)',
+                      background: active ? 'rgba(255,235,240,0.7)' : 'white',
+                    }}
+                  >
+                    <img
+                      src={t.imageUrl}
+                      alt={t.label}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-9 object-contain mx-auto"
+                    />
+                    <span className="block text-[9.5px] font-bold truncate mt-0.5">{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Lined Paper Content Area (Inset cleanly below top-left corner stickers) */}
+      {/* Note Content Area */}
       <div
-        className="absolute left-[15%] right-[13%] top-[30%] bottom-[16%] flex flex-col rounded-xl overflow-hidden select-text z-10"
-        style={{
-          color: theme.inkColor,
-        }}
+        className={`absolute flex flex-col rounded-xl overflow-hidden select-text z-10 ${
+          isStationery
+            ? 'left-[15%] right-[13%] top-[30%] bottom-[16%]'
+            : 'left-3.5 right-3.5 top-12 bottom-3.5'
+        }`}
+        style={{ color: effectiveInk }}
       >
         <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-2.5">
           {/* Text Section */}
@@ -428,15 +660,15 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
               maxLength={OVERLAY_NOTE_MAX_TEXT}
               onChange={(e) => updateNoteText(note.id, e.target.value)}
               placeholder="Write a note, drop a photo, record a voice note, or add audio…"
-              rows={note.media.length > 0 ? 3 : 5}
+              rows={note.media.length > 0 ? 3 : 6}
               className="w-full bg-transparent text-[13.5px] leading-[1.55] font-semibold resize-none focus:outline-none placeholder:opacity-55"
-              style={{ color: theme.inkColor }}
+              style={{ color: effectiveInk }}
             />
           ) : (
             <div
               data-testid={`overlay-note-readonly-${note.id}`}
               className="text-[13.5px] leading-[1.55] font-semibold whitespace-pre-wrap break-words"
-              style={{ color: theme.inkColor }}
+              style={{ color: effectiveInk }}
             >
               {note.text || (
                 <span className="italic opacity-65">No text message — view attached media below.</span>
@@ -517,6 +749,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                   style={{
                     background: 'rgba(255, 255, 255, 0.86)',
                     borderColor: 'rgba(74, 34, 42, 0.14)',
+                    color: '#2d2428',
                   }}
                 >
                   <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold">
@@ -555,12 +788,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                       )}
                     </div>
                   </div>
-                  <audio
-                    controls
-                    preload="metadata"
-                    src={aud.dataUrl}
-                    className="w-full h-8"
-                  />
+                  <audio controls preload="metadata" src={aud.dataUrl} className="w-full h-8" />
                 </div>
               ))}
             </div>
@@ -571,8 +799,12 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         <div
           className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl mt-1 border-t"
           style={{
-            background: theme.paperTint,
-            borderColor: 'rgba(74, 34, 42, 0.1)',
+            background: isStationery
+              ? theme.paperTint
+              : darkSurface
+                ? 'rgba(0, 0, 0, 0.25)'
+                : 'rgba(255, 255, 255, 0.45)',
+            borderColor: darkSurface ? 'rgba(255,255,255,0.12)' : 'rgba(74, 34, 42, 0.1)',
           }}
         >
           {editable ? (
@@ -602,9 +834,9 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                   aria-label="Add image to note"
                   title="Add photo"
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold transition-colors hover:bg-black/10"
-                  style={{ color: theme.inkColor }}
+                  style={{ color: effectiveInk }}
                 >
-                  <ImagePlus className="w-3.5 h-3.5" style={{ color: theme.accentColor }} />
+                  <ImagePlus className="w-3.5 h-3.5" style={{ color: effectiveAccent }} />
                   <span>Photo</span>
                 </button>
                 <button
@@ -615,7 +847,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold transition-colors"
                   style={{
                     background: recording ? '#c92a54' : 'transparent',
-                    color: recording ? '#ffffff' : theme.inkColor,
+                    color: recording ? '#ffffff' : effectiveInk,
                   }}
                 >
                   {recording ? (
@@ -625,7 +857,7 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                     </>
                   ) : (
                     <>
-                      <Mic className="w-3.5 h-3.5" style={{ color: theme.accentColor }} />
+                      <Mic className="w-3.5 h-3.5" style={{ color: effectiveAccent }} />
                       <span>Voice</span>
                     </>
                   )}
@@ -636,19 +868,19 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
                   aria-label="Attach audio file"
                   title="Attach audio file"
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold transition-colors hover:bg-black/10"
-                  style={{ color: theme.inkColor }}
+                  style={{ color: effectiveInk }}
                 >
-                  <Music className="w-3.5 h-3.5" style={{ color: theme.accentColor }} />
+                  <Music className="w-3.5 h-3.5" style={{ color: effectiveAccent }} />
                   <span>Audio</span>
                 </button>
               </div>
-              <span className="text-[10px] font-semibold tabular-nums" style={{ color: theme.mutedColor }}>
+              <span className="text-[10px] font-semibold tabular-nums" style={{ color: effectiveMuted }}>
                 {formatScratchpadTimestamp(note.updatedAt)}
               </span>
             </>
           ) : (
             <>
-              <span className="text-[10.5px] font-bold" style={{ color: theme.mutedColor }}>
+              <span className="text-[10.5px] font-bold" style={{ color: effectiveMuted }}>
                 From {authorLabel} · {formatScratchpadTimestamp(note.updatedAt)}
               </span>
               {note.media.length > 0 && (
@@ -678,7 +910,9 @@ export function OverlayNoteCard({ note, onPreviewImage }: OverlayNoteCardProps) 
         role="separator"
         aria-label="Resize note"
         title="Drag corner to resize note"
-        className="absolute right-[5%] bottom-[5%] w-8 h-8 rounded-full grid place-items-center cursor-nwse-resize touch-none z-20 shadow-sm hover:scale-110 transition-transform"
+        className={`absolute w-7 h-7 rounded-full grid place-items-center cursor-nwse-resize touch-none z-20 shadow-sm hover:scale-110 transition-transform ${
+          isStationery ? 'right-[5%] bottom-[5%]' : 'right-2 bottom-2'
+        }`}
         style={{
           background: 'rgba(255, 252, 248, 0.92)',
           color: theme.accentColor,

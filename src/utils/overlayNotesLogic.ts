@@ -10,6 +10,39 @@ export type OverlayNoteThemeId =
 
 export type OverlayMediaKind = 'image' | 'voice' | 'audio';
 export type OverlayNoteVisibility = 'visible' | 'read' | 'saved';
+export type OverlayNoteStyle = 'stationery' | 'glass' | 'sticky';
+
+export const OVERLAY_NOTE_STYLES: readonly {
+  id: OverlayNoteStyle;
+  label: string;
+  description: string;
+}[] = [
+  { id: 'stationery', label: 'Stationery', description: 'Illustrated frame' },
+  { id: 'glass', label: 'Glass', description: 'Frosted translucent' },
+  { id: 'sticky', label: 'Sticky Paper', description: 'Classic sticky note' },
+] as const;
+
+export const NOTE_CARD_COLORS: readonly { label: string; hex: string }[] = [
+  { label: 'Butter', hex: '#fff59d' },
+  { label: 'Blush', hex: '#ffd6e0' },
+  { label: 'Mint', hex: '#d8f3dc' },
+  { label: 'Sky', hex: '#d0ebff' },
+  { label: 'Lavender', hex: '#ede0ff' },
+  { label: 'Peach', hex: '#ffe5cc' },
+  { label: 'Ivory', hex: '#ffffff' },
+  { label: 'Night', hex: '#1e1b2e' },
+] as const;
+
+export const NOTE_TEXT_COLORS: readonly { label: string; hex: string }[] = [
+  { label: 'Espresso', hex: '#2d2428' },
+  { label: 'Ink', hex: '#1f2937' },
+  { label: 'Crimson', hex: '#881337' },
+  { label: 'Forest', hex: '#14532d' },
+  { label: 'Cobalt', hex: '#1e3a8a' },
+  { label: 'Plum', hex: '#581c87' },
+  { label: 'Snow', hex: '#ffffff' },
+  { label: 'Gold', hex: '#fde68a' },
+] as const;
 
 export interface OverlayNoteThemeMeta {
   id: OverlayNoteThemeId;
@@ -110,6 +143,9 @@ export interface OverlayNote {
   author: PartnerName;
   authorUid?: string;
   theme: OverlayNoteThemeId;
+  noteStyle?: OverlayNoteStyle;
+  cardColor?: string;
+  textColor?: string;
   text: string;
   media: OverlayMediaItem[];
   x: number; // px from viewport left (author default / initial position)
@@ -121,6 +157,37 @@ export interface OverlayNote {
   visibilityByPartner: Record<PartnerName, OverlayNoteVisibility>;
   createdAt: number;
   updatedAt: number;
+}
+
+export function normalizeNoteStyle(raw: unknown): OverlayNoteStyle {
+  if (raw === 'glass' || raw === 'sticky' || raw === 'stationery') return raw;
+  return 'stationery';
+}
+
+export function normalizeHexColor(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  return undefined;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const clean = normalizeHexColor(hex);
+  if (!clean) return `rgba(255, 255, 255, ${alpha})`;
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function isDarkHexColor(hex?: string): boolean {
+  const clean = normalizeHexColor(hex);
+  if (!clean) return false;
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.45;
 }
 
 export function getOverlayThemeMeta(id: OverlayNoteThemeId): OverlayNoteThemeMeta {
@@ -291,7 +358,7 @@ export function sanitizeDownloadFilename(name: string, mimeType: string, fallbac
 export function applyOverlayNoteEdit(
   note: OverlayNote,
   activePartner: PartnerName,
-  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>,
+  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media' | 'noteStyle' | 'cardColor' | 'textColor'>>,
   now = Date.now()
 ): { updated: OverlayNote; allowed: boolean } {
   if (!canEditOverlayNote(note, activePartner)) {
@@ -306,6 +373,19 @@ export function applyOverlayNoteEdit(
   const nextMedia = Array.isArray(patch.media)
     ? patch.media.slice(0, OVERLAY_NOTE_MAX_MEDIA_ITEMS)
     : note.media;
+  const nextStyle = patch.noteStyle !== undefined ? normalizeNoteStyle(patch.noteStyle) : note.noteStyle;
+  const nextCardColor =
+    patch.cardColor !== undefined
+      ? patch.cardColor === ''
+        ? ''
+        : (normalizeHexColor(patch.cardColor) ?? note.cardColor)
+      : note.cardColor;
+  const nextTextColor =
+    patch.textColor !== undefined
+      ? patch.textColor === ''
+        ? ''
+        : (normalizeHexColor(patch.textColor) ?? note.textColor)
+      : note.textColor;
 
   return {
     allowed: true,
@@ -314,6 +394,9 @@ export function applyOverlayNoteEdit(
       text: nextText,
       theme: nextTheme,
       media: nextMedia,
+      ...(nextStyle ? { noteStyle: nextStyle } : {}),
+      ...(nextCardColor !== undefined ? { cardColor: nextCardColor } : {}),
+      ...(nextTextColor !== undefined ? { textColor: nextTextColor } : {}),
       updatedAt: now,
     },
   };
@@ -336,6 +419,9 @@ export function setOverlayNoteVisibility(
 export function createOverlayNote(params: {
   author: PartnerName;
   theme?: OverlayNoteThemeId;
+  noteStyle?: OverlayNoteStyle;
+  cardColor?: string;
+  textColor?: string;
   text?: string;
   media?: OverlayMediaItem[];
   x?: number;
@@ -349,10 +435,16 @@ export function createOverlayNote(params: {
   const id = `onote_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const size = clampNoteSize(params.width ?? 336, params.height ?? 368);
   const pos = clampNotePosition(params.x ?? 980, params.y ?? 108, size.width, size.height);
+  const noteStyle = normalizeNoteStyle(params.noteStyle);
+  const cardColor = normalizeHexColor(params.cardColor) || '';
+  const textColor = normalizeHexColor(params.textColor) || '';
   return {
     id,
     author: params.author,
     theme: params.theme ?? getDefaultThemeForPartner(params.author),
+    noteStyle,
+    cardColor,
+    textColor,
     text: (params.text ?? '').slice(0, OVERLAY_NOTE_MAX_TEXT),
     media: Array.isArray(params.media) ? params.media.slice(0, OVERLAY_NOTE_MAX_MEDIA_ITEMS) : [],
     x: pos.x,

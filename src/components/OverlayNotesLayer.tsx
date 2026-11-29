@@ -19,13 +19,18 @@ import { useSpace } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useOverlayNotes } from '../context/OverlayNotesContext';
 import {
+  NOTE_CARD_COLORS,
+  NOTE_TEXT_COLORS,
+  OVERLAY_NOTE_STYLES,
   OVERLAY_NOTE_THEMES,
   canEditOverlayNote,
   getDefaultThemeForPartner,
   getNoteVisibilityForPartner,
   getOverlayThemeMeta,
+  isDarkHexColor,
   type OverlayMediaItem,
   type OverlayNote,
+  type OverlayNoteStyle,
   type OverlayNoteThemeId,
 } from '../utils/overlayNotesLogic';
 import { formatScratchpadTimestamp } from '../utils/spaceLogic';
@@ -43,6 +48,7 @@ export function OverlayNotesLayer() {
     placingMode,
     setPlacingMode,
     placingTheme,
+    placingStyle,
     startPlacingNote,
     addNoteAt,
     setNoteVisibility,
@@ -55,6 +61,9 @@ export function OverlayNotesLayer() {
   const [selectedNewTheme, setSelectedNewTheme] = useState<OverlayNoteThemeId>(
     getDefaultThemeForPartner(activePartner)
   );
+  const [selectedNewStyle, setSelectedNewStyle] = useState<OverlayNoteStyle>('stationery');
+  const [selectedCardColor, setSelectedCardColor] = useState<string>('');
+  const [selectedTextColor, setSelectedTextColor] = useState<string>('');
   const [lightbox, setLightbox] = useState<{ note: OverlayNote; item: OverlayMediaItem } | null>(null);
 
   const visibleNotes = useMemo(
@@ -78,6 +87,12 @@ export function OverlayNotesLayer() {
     return sorted.filter((n) => getNoteVisibilityForPartner(n, activePartner) === trayFilter);
   }, [notes, trayFilter, activePartner]);
 
+  const currentStyleDraft = {
+    noteStyle: selectedNewStyle,
+    cardColor: selectedCardColor || undefined,
+    textColor: selectedTextColor || undefined,
+  };
+
   return (
     <>
       {/* Click-Anywhere Placement Layer when placing a new note on a chosen spot */}
@@ -85,7 +100,12 @@ export function OverlayNotesLayer() {
         <div
           data-testid="overlay-place-surface"
           onClick={(e) => {
-            addNoteAt(e.clientX, e.clientY, placingTheme ?? selectedNewTheme);
+            addNoteAt(
+              e.clientX,
+              e.clientY,
+              placingTheme ?? selectedNewTheme,
+              placingStyle ?? currentStyleDraft
+            );
           }}
           className="fixed inset-0 z-[70] cursor-crosshair bg-black/20 backdrop-blur-[1px] flex items-start justify-center pt-6"
         >
@@ -139,7 +159,9 @@ export function OverlayNotesLayer() {
         <button
           type="button"
           data-testid="overlay-notes-new-btn"
-          onClick={() => addNoteAt(undefined, undefined, getDefaultThemeForPartner(activePartner))}
+          onClick={() =>
+            addNoteAt(undefined, undefined, getDefaultThemeForPartner(activePartner), currentStyleDraft)
+          }
           aria-label="Leave a new floating note"
           title="Leave a new floating note on screen"
           className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-extrabold shadow-lg transition-transform hover:scale-[1.02]"
@@ -153,7 +175,7 @@ export function OverlayNotesLayer() {
         </button>
       </div>
 
-      {/* Notes Manager Drawer (Saved for Later, Read, On Screen, and 6-Frame Picker) */}
+      {/* Notes Manager Drawer (Saved for Later, Read, On Screen, Style/Color & 6-Frame Picker) */}
       {trayOpen && (
         <div
           className="fixed inset-0 z-[65] bg-black/35 backdrop-blur-[2px] flex justify-end"
@@ -187,41 +209,164 @@ export function OverlayNotesLayer() {
               </button>
             </div>
 
-            {/* Leave a Note Stationery Picker */}
+            {/* Leave a Note Style, Colors & Stationery Picker */}
             <div className="px-5 py-4 border-b space-y-3" style={{ borderColor: 'var(--line)' }}>
               <p className="text-xs font-bold" style={{ color: 'var(--mut)' }}>
-                Pick stationery & stick a note anywhere
+                Choose note style, card color &amp; text color
               </p>
-              <div className="grid grid-cols-3 gap-2">
-                {OVERLAY_NOTE_THEMES.map((t) => {
-                  const selected = selectedNewTheme === t.id;
+
+              {/* Style Switcher */}
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Note card style">
+                {OVERLAY_NOTE_STYLES.map((st) => {
+                  const selected = selectedNewStyle === st.id;
                   return (
                     <button
-                      key={t.id}
+                      key={st.id}
                       type="button"
-                      onClick={() => setSelectedNewTheme(t.id)}
-                      className="p-1.5 rounded-xl border text-center transition-transform hover:scale-[1.02]"
+                      data-testid={`drawer-note-style-${st.id}`}
+                      onClick={() => {
+                        setSelectedNewStyle(st.id);
+                        if (st.id === 'sticky' && !selectedCardColor) {
+                          setSelectedCardColor('#fff59d');
+                        }
+                      }}
+                      className="px-2 py-2 rounded-xl border text-center transition-colors"
                       style={{
                         borderColor: selected ? 'var(--acc)' : 'var(--line)',
                         background: selected ? 'var(--soft)' : 'var(--hero)',
                       }}
                     >
-                      <img
-                        src={t.imageUrl}
-                        alt={t.label}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-12 object-contain mx-auto"
-                      />
-                      <span className="block text-[11px] font-bold truncate mt-1">{t.label}</span>
+                      <span className="block text-xs font-extrabold">{st.label}</span>
+                      <span className="block text-[10px] opacity-75">{st.description}</span>
                     </button>
                   );
                 })}
               </div>
+
+              {/* Card Color & Text Color Row */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
+                    <span>Card Color</span>
+                    {selectedCardColor && (
+                      <button type="button" onClick={() => setSelectedCardColor('')} className="underline">
+                        Auto
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {NOTE_CARD_COLORS.slice(0, 6).map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        title={c.label}
+                        aria-label={`New note card color ${c.label}`}
+                        onClick={() => setSelectedCardColor(c.hex)}
+                        className="w-5 h-5 rounded-full border"
+                        style={{
+                          background: c.hex,
+                          borderColor: selectedCardColor === c.hex ? 'var(--acc)' : 'rgba(0,0,0,0.2)',
+                          boxShadow: selectedCardColor === c.hex ? '0 0 0 2px var(--acc)' : undefined,
+                        }}
+                      />
+                    ))}
+                    <label
+                      className="w-5 h-5 rounded-full border grid place-items-center cursor-pointer text-[10px] font-bold"
+                      style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                      title="Custom card color"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={selectedCardColor || '#fff59d'}
+                        onChange={(e) => setSelectedCardColor(e.target.value)}
+                        className="sr-only"
+                        aria-label="New note custom card color"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--mut)' }}>
+                    <span>Text Color</span>
+                    {selectedTextColor && (
+                      <button type="button" onClick={() => setSelectedTextColor('')} className="underline">
+                        Auto
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {NOTE_TEXT_COLORS.slice(0, 6).map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        title={c.label}
+                        aria-label={`New note text color ${c.label}`}
+                        onClick={() => setSelectedTextColor(c.hex)}
+                        className="w-5 h-5 rounded-full border flex items-center justify-center text-[9px] font-extrabold"
+                        style={{
+                          background: c.hex,
+                          color: isDarkHexColor(c.hex) ? '#ffffff' : '#1f2937',
+                          borderColor: selectedTextColor === c.hex ? 'var(--acc)' : 'rgba(0,0,0,0.2)',
+                          boxShadow: selectedTextColor === c.hex ? '0 0 0 2px var(--acc)' : undefined,
+                        }}
+                      >
+                        A
+                      </button>
+                    ))}
+                    <label
+                      className="w-5 h-5 rounded-full border grid place-items-center cursor-pointer text-[10px] font-bold"
+                      style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+                      title="Custom text color"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={selectedTextColor || '#2d2428'}
+                        onChange={(e) => setSelectedTextColor(e.target.value)}
+                        className="sr-only"
+                        aria-label="New note custom text color"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {selectedNewStyle === 'stationery' && (
+                <div className="grid grid-cols-3 gap-2">
+                  {OVERLAY_NOTE_THEMES.map((t) => {
+                    const selected = selectedNewTheme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setSelectedNewTheme(t.id)}
+                        className="p-1.5 rounded-xl border text-center transition-transform hover:scale-[1.02]"
+                        style={{
+                          borderColor: selected ? 'var(--acc)' : 'var(--line)',
+                          background: selected ? 'var(--soft)' : 'var(--hero)',
+                        }}
+                      >
+                        <img
+                          src={t.imageUrl}
+                          alt={t.label}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-11 object-contain mx-auto"
+                        />
+                        <span className="block text-[10.5px] font-bold truncate mt-1">{t.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  data-testid="drawer-drop-note-btn"
                   onClick={() => {
-                    addNoteAt(undefined, undefined, selectedNewTheme);
+                    addNoteAt(undefined, undefined, selectedNewTheme, currentStyleDraft);
                     setTrayOpen(false);
                   }}
                   className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-full text-xs font-extrabold"
@@ -232,7 +377,7 @@ export function OverlayNotesLayer() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => startPlacingNote(selectedNewTheme)}
+                  onClick={() => startPlacingNote(selectedNewTheme, currentStyleDraft)}
                   className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-full text-xs font-extrabold border"
                   style={{ background: 'var(--hero)', color: 'var(--ink)', borderColor: 'var(--line)' }}
                 >

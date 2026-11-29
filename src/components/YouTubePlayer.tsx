@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { AlertCircle, Headphones, RefreshCw, SkipForward, Video, Volume2, VolumeX } from 'lucide-react';
 import {
   computeExpectedPosition,
   shouldSeekForDrift,
@@ -7,6 +7,7 @@ import {
 } from '../utils/musicSyncLogic';
 import { useAudioRemix } from '../context/AudioRemixContext';
 import { snapYouTubePlaybackRate } from '../utils/audioRemixLogic';
+import { loadYouTubeIframeApi } from '../utils/youtubeIframeLoader';
 
 declare global {
   interface Window {
@@ -56,31 +57,6 @@ export interface YTPlayerInstance {
 
 const LOCAL_VOL_KEY = 'ss-music-local-volume';
 
-let ytApiPromise: Promise<void> | null = null;
-
-function loadYouTubeIframeApi(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
-  if (window.YT && window.YT.Player) return Promise.resolve();
-  if (ytApiPromise) return ytApiPromise;
-
-  ytApiPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
-    const prevCallback = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      prevCallback?.();
-      resolve();
-    };
-    if (!existing) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      tag.onerror = () => reject(new Error('Failed to load YouTube IFrame Player API'));
-      document.head.appendChild(tag);
-    }
-  });
-  return ytApiPromise;
-}
-
 function describeYouTubeError(code: number): string {
   switch (code) {
     case 2:
@@ -120,7 +96,7 @@ export function YouTubePlayer({
 }: YouTubePlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
-  const { remix } = useAudioRemix();
+  const { remix, musicOnly, setMusicOnly } = useAudioRemix();
   const [apiReady, setApiReady] = useState(false);
   const [playerReady, setPlayerReady] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
@@ -388,7 +364,49 @@ export function YouTubePlayer({
 
   return (
     <div className={compact ? 'space-y-2' : 'space-y-3'}>
-      {/* Official visible YouTube IFrame Player (unobstructed, policy compliant) */}
+      {!compact && (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div
+            className="inline-flex items-center p-0.5 rounded-full border"
+            style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
+            role="group"
+            aria-label="YouTube display mode"
+          >
+            <button
+              type="button"
+              onClick={() => setMusicOnly(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold transition-colors"
+              style={{
+                background: !musicOnly ? 'var(--acc)' : 'transparent',
+                color: !musicOnly ? 'var(--acc-ink)' : 'var(--mut)',
+              }}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>Video</span>
+            </button>
+            <button
+              type="button"
+              data-testid="yt-music-only-toggle"
+              onClick={() => setMusicOnly(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold transition-colors"
+              style={{
+                background: musicOnly ? 'var(--acc)' : 'transparent',
+                color: musicOnly ? 'var(--acc-ink)' : 'var(--mut)',
+              }}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>Music Only</span>
+            </button>
+          </div>
+          {musicOnly && playback.videoId && (
+            <span className="text-[11px] font-bold" style={{ color: 'var(--mut)' }}>
+              Audio active · Video hidden
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Official visible YouTube IFrame Player (or Music-Only audio cover over active stream) */}
       <div
         className={`relative w-full aspect-video overflow-hidden border ${
           compact ? 'min-h-[126px] rounded-xl' : 'min-h-[220px] rounded-[20px]'
@@ -400,6 +418,67 @@ export function YouTubePlayer({
           className="w-full h-full"
           style={{ display: playback.videoId ? 'block' : 'none' }}
         />
+
+        {/* Music Only overlay keeps iframe live in DOM so audio plays continuously */}
+        {playback.videoId && musicOnly && (
+          <div
+            data-testid="yt-music-only-overlay"
+            className="absolute inset-0 z-10 flex flex-col items-center justify-center p-3 text-center overflow-hidden"
+            style={{ background: 'linear-gradient(145deg, #12121a 0%, #1d1429 60%, #0d1624 100%)' }}
+          >
+            {playback.thumbnail && (
+              <img
+                src={playback.thumbnail}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover opacity-25 blur-xl scale-110 pointer-events-none"
+              />
+            )}
+            <div className="relative z-10 flex flex-col items-center gap-2 max-w-full px-2">
+              <div
+                className={`${compact ? 'w-12 h-12 rounded-xl' : 'w-20 h-20 rounded-2xl'} overflow-hidden border shadow-xl shrink-0 relative`}
+                style={{ borderColor: 'rgba(255,255,255,0.2)' }}
+              >
+                {playback.thumbnail ? (
+                  <img
+                    src={playback.thumbnail}
+                    alt={playback.title || 'Music Only artwork'}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full grid place-items-center bg-black/50 text-white">
+                    <Headphones className="w-6 h-6" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 max-w-full text-white">
+                <p className={`${compact ? 'text-[11px]' : 'text-sm'} font-extrabold truncate`}>
+                  {playback.title || 'Music Only'}
+                </p>
+                {!compact && (
+                  <p className="text-[11px] opacity-80 truncate">
+                    {playback.channelTitle || 'Audio-only mode'}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-1 h-3" aria-hidden="true">
+                {[0, 1, 2, 3].map((bar) => (
+                  <span
+                    key={bar}
+                    className={`w-1 rounded-full ${playback.status === 'playing' ? 'animate-pulse' : 'opacity-40'}`}
+                    style={{
+                      height: playback.status === 'playing' ? `${8 + ((bar * 5) % 9)}px` : '4px',
+                      background: 'var(--acc)',
+                    }}
+                  />
+                ))}
+                <span className="ml-1.5 text-[10px] font-extrabold uppercase tracking-wider text-white/80">
+                  {playback.status === 'playing' ? 'Audio On' : 'Paused'}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {!playback.videoId && (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center gap-2" style={{ background: 'var(--hero)' }}>

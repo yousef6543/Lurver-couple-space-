@@ -101,3 +101,22 @@ export function shouldMountMiniPlayer(args: {
 }): boolean {
   return !args.isMusicRoomVisible && Boolean(args.activeRoomId) && Boolean(args.videoId);
 }
+
+export type FloatingPlayerSource = 'room' | 'standalone' | null;
+
+/**
+ * Determines which YouTube source (synced Room or standalone YouTube Music)
+ * should stay mounted in the draggable floating dock when outside Music Hub.
+ */
+export function shouldMountFloatingYouTubePlayer(args: {
+  isMusicRoomVisible: boolean;
+  usingLocal: boolean;
+  activeRoomId: string | null;
+  roomVideoId: string | null;
+  standaloneVideoId: string | null;
+}): FloatingPlayerSource {
+  if (args.isMusicRoomVisible || args.usingLocal) return null;
+  if (args.activeRoomId && args.roomVideoId) return 'room';
+  if (args.standaloneVideoId) return 'standalone';
+  return null;
+}

@@ -1,5 +1,5 @@
-import React, { useRef } from 'react';
-import { AudioLines, Headphones, RotateCcw, Upload, X } from 'lucide-react';
+import React from 'react';
+import { AudioLines, Headphones, RotateCcw, X } from 'lucide-react';
 import { useAudioRemix } from '../context/AudioRemixContext';
 import {
   EIGHT_D_OPTIONS,
@@ -24,10 +24,7 @@ export function RemixStudioModal() {
     setThreeD,
     resetRemix,
     activeLocalTrack,
-    importLocalAudioFiles,
   } = useAudioRemix();
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!remixModalOpen) return null;
 
@@ -83,41 +80,17 @@ export function RemixStudioModal() {
 
         {/* Scrollable Controls */}
         <div className="flex-1 overflow-y-auto px-5 py-1.5 space-y-4">
-          {/* DSP Mode Indicator / Local Audio Quick Load */}
+          {/* Active Remix Mode Banner */}
           <div
-            className="px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-xs"
+            className="px-3.5 py-2.5 rounded-2xl border flex items-center gap-2.5 text-xs"
             style={{ background: 'var(--hero)', borderColor: 'var(--line)' }}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <Headphones className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
-              <span className="font-semibold leading-snug" style={{ color: 'var(--mut)' }}>
-                {activeLocalTrack
-                  ? `Full Web Audio DSP live on “${activeLocalTrack.title}”`
-                  : 'Speed syncs to YouTube; load a local audio file for full Reverb, Bass, 8D & 3D DSP.'}
-              </span>
-            </div>
-            {!activeLocalTrack && (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-extrabold shrink-0"
-                style={{ background: 'var(--soft)', color: 'var(--acc)' }}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Load audio</span>
-              </button>
-            )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="audio/*"
-              multiple
-              hidden
-              onChange={(e) => {
-                if (e.target.files?.length) importLocalAudioFiles(e.target.files);
-                e.target.value = '';
-              }}
-            />
+            <Headphones className="w-4 h-4 shrink-0" style={{ color: 'var(--acc)' }} />
+            <span className="font-semibold leading-snug" style={{ color: 'var(--mut)' }}>
+              {activeLocalTrack
+                ? `Live Remix DSP active on “${activeLocalTrack.title}”`
+                : 'Playback speed applies live to YouTube & YouTube Music tracks. Pick a preset or fine-tune below.'}
+            </span>
           </div>
 
           {/* 9 One-Tap Remix Presets */}

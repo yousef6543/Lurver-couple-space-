@@ -12,7 +12,11 @@ import {
   createOverlayNote,
   getNoteLayoutForPartner,
   getNoteVisibilityForPartner,
+  hexToRgba,
+  isDarkHexColor,
   isSafeMediaDataUrl,
+  normalizeHexColor,
+  normalizeNoteStyle,
   sanitizeDownloadFilename,
   setOverlayNoteLayoutForPartner,
   setOverlayNoteVisibility,
@@ -40,21 +44,36 @@ describe('Global Overlay Notes Domain Logic', () => {
     assert.equal(canEditOverlayNote(note, 'Syasya'), false);
 
     // Non-author (Syasya) cannot edit Yousef's note
-    const blocked = applyOverlayNoteEdit(note, 'Syasya', { text: 'Hacked text', theme: 'strawberry' }, 2000);
+    const blocked = applyOverlayNoteEdit(note, 'Syasya', { text: 'Hacked text', theme: 'strawberry', noteStyle: 'glass' }, 2000);
     assert.equal(blocked.allowed, false);
     assert.equal(blocked.updated.text, 'See you tonight!');
     assert.equal(blocked.updated.theme, 'cactus');
+    assert.equal(blocked.updated.noteStyle, 'stationery');
 
-    // Author (Yousef) can edit text, theme, and simultaneously attach image + voice + audio
+    // Author (Yousef) can edit text, theme, noteStyle, colors, and attach media
     const comboMedia: OverlayMediaItem[] = [
       { id: 'm1', kind: 'image', name: 'sunset.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA', createdAt: 2000 },
       { id: 'm2', kind: 'voice', name: 'voice-note.webm', mimeType: 'audio/webm', dataUrl: 'data:audio/webm;base64,BBBB', durationSec: 8, createdAt: 2001 },
       { id: 'm3', kind: 'audio', name: 'track.mp3', mimeType: 'audio/mpeg', dataUrl: 'data:audio/mpeg;base64,CCCC', createdAt: 2002 },
     ];
-    const allowed = applyOverlayNoteEdit(note, 'Yousef', { text: 'Updated with all media!', media: comboMedia }, 2005);
+    const allowed = applyOverlayNoteEdit(
+      note,
+      'Yousef',
+      {
+        text: 'Updated with all media!',
+        media: comboMedia,
+        noteStyle: 'glass',
+        cardColor: '#D0EBFF',
+        textColor: '#1E3A8A',
+      },
+      2005
+    );
     assert.equal(allowed.allowed, true);
     assert.equal(allowed.updated.text, 'Updated with all media!');
     assert.equal(allowed.updated.media.length, 3);
+    assert.equal(allowed.updated.noteStyle, 'glass');
+    assert.equal(allowed.updated.cardColor, '#d0ebff');
+    assert.equal(allowed.updated.textColor, '#1e3a8a');
 
     // Syasya can independently tap Read or Save for Later without hiding it from Yousef
     const hiddenForSyasya = setOverlayNoteVisibility(allowed.updated, 'Syasya', 'saved');
@@ -63,6 +82,31 @@ describe('Global Overlay Notes Domain Logic', () => {
 
     const readForSyasya = setOverlayNoteVisibility(hiddenForSyasya, 'Syasya', 'read');
     assert.equal(getNoteVisibilityForPartner(readForSyasya, 'Syasya'), 'read');
+  });
+
+  it('normalizes Glass and Sticky Paper styles and hex colors safely', () => {
+    assert.equal(normalizeNoteStyle('glass'), 'glass');
+    assert.equal(normalizeNoteStyle('sticky'), 'sticky');
+    assert.equal(normalizeNoteStyle('unknown'), 'stationery');
+
+    assert.equal(normalizeHexColor('#FFF59D'), '#fff59d');
+    assert.equal(normalizeHexColor('red'), undefined);
+    assert.equal(normalizeHexColor('#12345'), undefined);
+
+    assert.equal(hexToRgba('#1e1b2e', 0.5), 'rgba(30, 27, 46, 0.5)');
+    assert.equal(isDarkHexColor('#1e1b2e'), true);
+    assert.equal(isDarkHexColor('#fff59d'), false);
+
+    const stickyNote = createOverlayNote({
+      author: 'Syasya',
+      noteStyle: 'sticky',
+      cardColor: '#FFF59D',
+      textColor: '#2D2428',
+      text: 'Remember tea!',
+    });
+    assert.equal(stickyNote.noteStyle, 'sticky');
+    assert.equal(stickyNote.cardColor, '#fff59d');
+    assert.equal(stickyNote.textColor, '#2d2428');
   });
 
   it('keeps recipient move/resize layout isolated from author layout and note content', () => {

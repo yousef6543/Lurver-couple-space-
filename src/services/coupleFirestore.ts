@@ -44,6 +44,8 @@ import {
 } from '../utils/coupleSyncLogic';
 import {
   getNoteLayoutForPartner,
+  normalizeHexColor,
+  normalizeNoteStyle,
   setOverlayNoteLayoutForPartner,
   setOverlayNoteVisibility,
   type OverlayNote,
@@ -1225,6 +1227,9 @@ function mapDocToOverlayNote(id: string, raw: Record<string, unknown>): OverlayN
     author: raw.author === 'Yousef' ? 'Yousef' : 'Syasya',
     authorUid: typeof raw.authorUid === 'string' ? raw.authorUid : undefined,
     theme: (typeof raw.theme === 'string' ? raw.theme : 'strawberry') as OverlayNoteThemeId,
+    noteStyle: normalizeNoteStyle(raw.noteStyle),
+    cardColor: normalizeHexColor(raw.cardColor) || '',
+    textColor: normalizeHexColor(raw.textColor) || '',
     text: typeof raw.text === 'string' ? raw.text : '',
     media: Array.isArray(raw.media) ? (raw.media as OverlayNote['media']) : [],
     x: Number(raw.x ?? 80),
@@ -1304,6 +1309,9 @@ export async function createOverlayNoteFirestore(params: {
       authorUid: callerUid,
       memberUids,
       theme: String(note.theme || 'strawberry').slice(0, 40),
+      noteStyle: normalizeNoteStyle(note.noteStyle),
+      cardColor: normalizeHexColor(note.cardColor) || '',
+      textColor: normalizeHexColor(note.textColor) || '',
       text: String(note.text || '').slice(0, 2000),
       media: clampedMedia.media,
       x: Number(note.x || 0),
@@ -1328,7 +1336,7 @@ export async function createOverlayNoteFirestore(params: {
 export async function editOverlayNoteAuthorFirestore(params: {
   spaceId: string;
   noteId: string;
-  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media'>>;
+  patch: Partial<Pick<OverlayNote, 'text' | 'theme' | 'media' | 'noteStyle' | 'cardColor' | 'textColor'>>;
 }): Promise<void> {
   if (!db) return;
   const firestore = db;
@@ -1343,6 +1351,17 @@ export async function editOverlayNoteAuthorFirestore(params: {
   }
   if (params.patch.theme !== undefined) {
     updatePayload.theme = String(params.patch.theme).slice(0, 40);
+  }
+  if (params.patch.noteStyle !== undefined) {
+    updatePayload.noteStyle = normalizeNoteStyle(params.patch.noteStyle);
+  }
+  if (params.patch.cardColor !== undefined) {
+    updatePayload.cardColor =
+      params.patch.cardColor === '' ? '' : normalizeHexColor(params.patch.cardColor) || '';
+  }
+  if (params.patch.textColor !== undefined) {
+    updatePayload.textColor =
+      params.patch.textColor === '' ? '' : normalizeHexColor(params.patch.textColor) || '';
   }
   if (params.patch.media !== undefined) {
     updatePayload.media = clampNoteMediaForFirestore(params.patch.media).media;
