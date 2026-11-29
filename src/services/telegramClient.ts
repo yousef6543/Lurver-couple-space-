@@ -125,17 +125,49 @@ export async function sendTelegramMessage(
   peerId: string,
   text: string,
   replyToMsgId?: number,
-  topicId?: number
+  topicId?: number,
+  options?: { silent?: boolean; scheduleDate?: number }
 ): Promise<TelegramMessageItem> {
   const res = await tgFetch<{ message: TelegramMessageItem }>(
     `/api/telegram/dialogs/${encodeURIComponent(peerId)}/messages`,
     getToken,
     {
       method: 'POST',
-      body: JSON.stringify({ text, replyToMsgId, topicId }),
+      body: JSON.stringify({
+        text,
+        replyToMsgId,
+        topicId,
+        ...(options?.silent ? { silent: true } : {}),
+        ...(typeof options?.scheduleDate === 'number' ? { scheduleDate: options.scheduleDate } : {}),
+      }),
     }
   );
   return res.message;
+}
+
+export async function sendTelegramTyping(getToken: TokenGetter, peerId: string): Promise<void> {
+  try {
+    await tgFetch<{ ok: boolean }>(
+      `/api/telegram/dialogs/${encodeURIComponent(peerId)}/typing`,
+      getToken,
+      { method: 'POST' }
+    );
+  } catch {
+    // Best-effort typing notification
+  }
+}
+
+export async function fetchTelegramUnreadSummary(
+  getToken: TokenGetter
+): Promise<{ connected: boolean; unreadTotal: number; unreadDialogs: number }> {
+  try {
+    return await tgFetch<{ connected: boolean; unreadTotal: number; unreadDialogs: number }>(
+      '/api/telegram/unread-summary',
+      getToken
+    );
+  } catch {
+    return { connected: false, unreadTotal: 0, unreadDialogs: 0 };
+  }
 }
 
 export async function sendTelegramMedia(

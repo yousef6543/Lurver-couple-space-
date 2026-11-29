@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Clock,
+  Dices,
+  Film,
   Music2,
   Pause,
+  PenTool,
   Play,
   Plus,
   RotateCcw,
   Sparkles,
-  Volume2,
 } from 'lucide-react';
-import { useSpace } from '../context/SpaceContext';
-import { ambientAudio, type AmbientTrackId } from '../utils/ambientAudio';
+import { useSpace, type RoomSubTab } from '../context/SpaceContext';
 import {
   aggregateWeeklyStudyMinutes,
   formatClockSeconds,
@@ -18,6 +19,10 @@ import {
 } from '../utils/spaceLogic';
 import { TopBar } from './TopBar';
 import { MusicHubView } from './MusicHubView';
+import { CozyAmbientDesk } from './CozyAmbientDesk';
+import { MiniCinemaView } from './MiniCinemaView';
+import { DoodleDeskView } from './DoodleDeskView';
+import { DecisionWheelView } from './DecisionWheelView';
 
 export function RoomsHubView() {
   const {
@@ -38,8 +43,6 @@ export function RoomsHubView() {
     openPlanner,
   } = useSpace();
 
-  const [ambientTrack, setAmbientTrack] = useState<AmbientTrackId>(ambientAudio.getTrack());
-  const [ambientVol, setAmbientVol] = useState(0.35);
   const [customMinutes, setCustomMinutes] = useState(30);
   const [manualMins, setManualMins] = useState(25);
   const [manualTitle, setManualTitle] = useState('');
@@ -49,23 +52,6 @@ export function RoomsHubView() {
     studyTotalSeconds > 0
       ? Math.min(100, Math.round(((studyTotalSeconds - studySecondsLeft) / studyTotalSeconds) * 100))
       : 0;
-
-  useEffect(() => {
-    return () => {
-      // Keep ambient running while switching tabs inside app, only stop if user turns off
-    };
-  }, []);
-
-  const handleAmbientSelect = (track: AmbientTrackId) => {
-    setAmbientTrack(track);
-    if (track === 'off') ambientAudio.stop();
-    else ambientAudio.start(track, ambientVol);
-  };
-
-  const handleAmbientVol = (v: number) => {
-    setAmbientVol(v);
-    ambientAudio.setVolume(v);
-  };
 
   const handleManualLog = (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,42 +72,58 @@ export function RoomsHubView() {
       {/* Room Type Selector inside the existing Rooms Section */}
       <section className="surface-card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setRoomSubTab('study')}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full font-bold text-sm whitespace-nowrap transition-colors"
-            style={{
-              background: roomSubTab === 'study' ? 'var(--soft)' : 'var(--hero)',
-              color: roomSubTab === 'study' ? 'var(--acc)' : 'var(--ink)',
-            }}
-          >
-            <Clock className="w-4 h-4" />
-            <span>Study Room</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRoomSubTab('music')}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full font-bold text-sm whitespace-nowrap transition-colors"
-            style={{
-              background: roomSubTab === 'music' ? 'var(--soft)' : 'var(--hero)',
-              color: roomSubTab === 'music' ? 'var(--acc)' : 'var(--ink)',
-            }}
-          >
-            <Music2 className="w-4 h-4" />
-            <span>Music Room</span>
-          </button>
+          {(
+            [
+              { id: 'study', label: 'Study Room', icon: Clock },
+              { id: 'music', label: 'Music Room', icon: Music2 },
+              { id: 'cinema', label: 'Mini Cinema', icon: Film },
+              { id: 'doodle', label: 'Doodle Desk', icon: PenTool },
+              { id: 'wheel', label: 'Date Wheel', icon: Dices },
+            ] as Array<{ id: RoomSubTab; label: string; icon: React.ComponentType<{ className?: string }> }>
+          ).map(({ id, label, icon: Icon }) => {
+            const active = roomSubTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                data-testid={`room-tab-${id}`}
+                onClick={() => setRoomSubTab(id)}
+                className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-full font-bold text-xs sm:text-sm whitespace-nowrap transition-colors"
+                style={{
+                  background: active ? 'var(--soft)' : 'var(--hero)',
+                  color: active ? 'var(--acc)' : 'var(--ink)',
+                }}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--mut)' }}>
           {roomSubTab === 'music'
             ? 'Real-time synchronized listening room · YouTube & YouTube Music'
-            : 'Calm Pomodoro & Deep Work studio · Ambient soundscapes'}
+            : roomSubTab === 'cinema'
+              ? 'Watch YouTube clips together with live floating reactions'
+              : roomSubTab === 'doodle'
+                ? 'Live shared drawing canvas, Tic-Tac-Toe & Pictionary'
+                : roomSubTab === 'wheel'
+                  ? 'Synced couple decision wheel & swipeable date-night deck'
+                  : 'Calm Pomodoro & Deep Work studio · Cozy ambient soundscapes'}
         </p>
       </section>
 
       {roomSubTab === 'music' ? (
         <MusicHubView />
+      ) : roomSubTab === 'cinema' ? (
+        <MiniCinemaView />
+      ) : roomSubTab === 'doodle' ? (
+        <DoodleDeskView />
+      ) : roomSubTab === 'wheel' ? (
+        <DecisionWheelView />
       ) : (
+        <div className="space-y-[18px]">
         <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-[18px] items-start">
           {/* Study Timer Main Card */}
           <section className="surface-warm p-6 sm:p-8 space-y-6">
@@ -248,48 +250,6 @@ export function RoomsHubView() {
               </button>
             </div>
 
-            {/* Ambient Soundscapes */}
-            <div className="pt-5 border-t space-y-3" style={{ borderColor: 'var(--line)' }}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-sm font-bold">
-                  <Volume2 className="w-4 h-4" style={{ color: 'var(--acc)' }} />
-                  Ambient soundscape
-                </span>
-                <input
-                  type="range"
-                  min={0.05}
-                  max={1}
-                  step={0.05}
-                  value={ambientVol}
-                  onChange={(e) => handleAmbientVol(Number(e.target.value))}
-                  aria-label="Ambient volume"
-                  className="w-28 accent-[var(--acc)]"
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    ['off', 'Silent'],
-                    ['rain', 'Soft rain'],
-                    ['brown', 'Warm brown noise'],
-                    ['wind', 'Calm breeze'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => handleAmbientSelect(id)}
-                    className="px-4 py-2 rounded-full text-xs font-bold"
-                    style={{
-                      background: ambientTrack === id ? 'var(--acc)' : 'var(--card)',
-                      color: ambientTrack === id ? 'var(--acc-ink)' : 'var(--ink)',
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </section>
 
           {/* Weekly Focus Stats & Session History */}
@@ -370,6 +330,8 @@ export function RoomsHubView() {
               )}
             </section>
           </div>
+        </div>
+        <CozyAmbientDesk />
         </div>
       )}
     </div>

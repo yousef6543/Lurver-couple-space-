@@ -14,6 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useAudioRemix } from '../context/AudioRemixContext';
 import { describeActiveRemix, snapYouTubePlaybackRate } from '../utils/audioRemixLogic';
 import { formatDuration } from '../utils/musicSyncLogic';
@@ -62,9 +63,15 @@ export function StandaloneYouTubeDeck({
     standaloneCommand,
   } = useAudioRemix();
 
+  const { getIdToken } = useAuth();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
+  const fallbackAttemptedForRef = useRef<Set<string>>(new Set());
+  const trackRef = useRef(track);
+  trackRef.current = track;
+  const getIdTokenRef = useRef(getIdToken);
+  getIdTokenRef.current = getIdToken;
   const initialStartSecRef = useRef<number>(
     standaloneCurrentSec > 1 && (!track.durationSec || standaloneCurrentSec < track.durationSec - 2)
       ? Math.floor(standaloneCurrentSec)
@@ -167,6 +174,46 @@ export function StandaloneYouTubeDeck({
           setIsPlaying(false);
           setStandaloneIsPlaying(false);
           if (e.data === 101 || e.data === 150) {
+            const currentTrack = trackRef.current;
+            const origId = currentTrack.videoId || '';
+            if (origId && !fallbackAttemptedForRef.current.has(origId)) {
+              fallbackAttemptedForRef.current.add(origId);
+              setErrorMsg('Original upload blocks embedding — finding an embeddable audio version…');
+              void (async () => {
+                try {
+                  const token = await getIdTokenRef.current().catch(() => null);
+                  const qs = new URLSearchParams({
+                    title: currentTrack.title,
+                    artist: currentTrack.artist,
+                    excludeVideoId: origId,
+                  });
+                  const resp = await fetch(`/api/youtube/embed-fallback?${qs.toString()}`, {
+                    headers: token ? { Authorization: `Bearer ${token}` } : {},
+                  });
+                  if (resp.ok) {
+                    const data = (await resp.json()) as { item?: { videoId?: string } };
+                    const altId = data.item?.videoId;
+                    if (altId && altId !== origId && playerRef.current) {
+                      loadedVideoIdRef.current = altId;
+                      setErrorMsg(null);
+                      playerRef.current.loadVideoById({ videoId: altId, startSeconds: 0 });
+                      return;
+                    }
+                  }
+                } catch {
+                  // Fall through to skip
+                }
+                setErrorMsg(
+                  hasNextRef.current
+                    ? 'Embed disabled on this upload — skipping to next playable track…'
+                    : 'Uploader disabled embed playback for this track — try another result.'
+                );
+                if (hasNextRef.current) {
+                  window.setTimeout(() => onNextRef.current(), 1400);
+                }
+              })();
+              return;
+            }
             setErrorMsg(
               hasNextRef.current
                 ? 'Embed disabled on this upload — skipping to next playable track…'

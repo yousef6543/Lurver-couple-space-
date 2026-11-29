@@ -90,6 +90,10 @@ export class TelegramService {
     string,
     { data: { buffer: Buffer; mimeType: string } | null; expiresAt: number }
   >();
+  private readonly unreadSummaryCache = new Map<
+    string,
+    { unreadTotal: number; unreadDialogs: number; expiresAt: number }
+  >();
 
   constructor(sessionSecret: string) {
     this.sessionSecret = sessionSecret;
@@ -1285,7 +1289,8 @@ export class TelegramService {
     peerId: string,
     rawText: string,
     replyToMsgId?: number,
-    topicId?: number
+    topicId?: number,
+    options?: { silent?: boolean; scheduleDate?: number }
   ): Promise<TelegramMessageItem> {
     const { client } = await this.requireClient(uid);
     const text = String(rawText || '').trim();
@@ -1299,11 +1304,68 @@ export class TelegramService {
         : topicId && topicId > 0
           ? topicId
           : undefined;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rawSchedule =
+      typeof options?.scheduleDate === 'number' && Number.isFinite(options.scheduleDate)
+        ? Math.floor(options.scheduleDate)
+        : undefined;
+    const validSchedule =
+      rawSchedule && rawSchedule > nowSec + 5 && rawSchedule < nowSec + 365 * 86400
+        ? rawSchedule
+        : undefined;
     const sent = await client.sendMessage(peer, {
       message: text,
       ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+      ...(options?.silent ? { silent: true } : {}),
+      ...(validSchedule ? { schedule: validSchedule } : {}),
     });
     return this.mapMessage(client, peerId, sent as Api.Message);
+  }
+
+  async sendTyping(uid: string, peerId: string): Promise<void> {
+    const { client } = await this.requireClient(uid);
+    const peer = await this.resolvePeer(client, peerId);
+    await client.invoke(
+      new Api.messages.SetTyping({
+        peer,
+        action: new Api.SendMessageTypingAction(),
+      })
+    );
+  }
+
+  async getUnreadSummary(uid: string): Promise<{ connected: boolean; unreadTotal: number; unreadDialogs: number }> {
+    if (!this.encryptedSessions.has(uid) && !this.activeClients.has(uid)) {
+      return { connected: false, unreadTotal: 0, unreadDialogs: 0 };
+    }
+    const cached = this.unreadSummaryCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) {
+      return {
+        connected: true,
+        unreadTotal: cached.unreadTotal,
+        unreadDialogs: cached.unreadDialogs,
+      };
+    }
+    try {
+      const { client } = await this.requireClient(uid);
+      const dialogs = await client.getDialogs({ limit: 50 });
+      let unreadTotal = 0;
+      let unreadDialogs = 0;
+      for (const d of dialogs) {
+        const count = Number(d.unreadCount || 0);
+        if (count > 0) {
+          unreadTotal += count;
+          unreadDialogs += 1;
+        }
+      }
+      this.unreadSummaryCache.set(uid, {
+        unreadTotal,
+        unreadDialogs,
+        expiresAt: Date.now() + 15_000,
+      });
+      return { connected: true, unreadTotal, unreadDialogs };
+    } catch {
+      return { connected: false, unreadTotal: 0, unreadDialogs: 0 };
+    }
   }
 
   async sendMedia(

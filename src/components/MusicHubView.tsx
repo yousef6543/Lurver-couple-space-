@@ -3,6 +3,7 @@ import {
   AudioLines,
   ChevronDown,
   ChevronUp,
+  CloudRain,
   Compass,
   Disc3,
   Heart,
@@ -21,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -50,6 +52,7 @@ import { GoogleIconSvg } from './YouTubeLibraryBrowser';
 import { MusicRoomView } from './MusicRoomView';
 import { StandaloneYouTubeDeck } from './StandaloneYouTubeDeck';
 import { YouTubePlayer } from './YouTubePlayer';
+import { CozyAmbientDesk } from './CozyAmbientDesk';
 
 type MusicHubTab = 'home' | 'explore' | 'library' | 'together';
 type ExploreFilter = 'for_you' | 'moods' | 'genres' | 'new_releases';
@@ -164,7 +167,7 @@ function mapServerItemsToHubTracks(items: RawServerYouTubeItem[]): HubTrack[] {
 
 export function MusicHubView() {
   const { getIdToken, youtubeAccessToken, connectYouTubeLibrary, clearYouTubeAccessToken } = useAuth();
-  const { showToast } = useSpace();
+  const { showToast, shareSongToChat } = useSpace();
   const { openAppearanceStudio } = useAppearance();
   const {
     activeRoom,
@@ -241,6 +244,7 @@ export function MusicHubView() {
 
   // Standalone sequential timer menu state (queue synced in AudioRemixContext)
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [ambientPanelOpen, setAmbientPanelOpen] = useState(false);
 
   // Helper: authenticated fetch against our YouTube server routes
   const ytApiFetch = useCallback(
@@ -562,6 +566,22 @@ export function MusicHubView() {
           )}
           <button
             type="button"
+            onClick={() =>
+              shareSongToChat({
+                title: track.title,
+                artist: track.artist,
+                videoId: track.videoId,
+              })
+            }
+            aria-label={`Share ${track.title} to Couple Chat`}
+            title="Share song to Couple Chat"
+            className="w-8 h-8 rounded-full grid place-items-center border"
+            style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--mut)' }}
+          >
+            <Share2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={() => playTrackFromList(track, list)}
             aria-label={`Play ${track.title}`}
             className="w-8 h-8 rounded-full grid place-items-center"
@@ -659,6 +679,22 @@ export function MusicHubView() {
 
           <button
             type="button"
+            data-testid="music-hub-ambient-btn"
+            onClick={() => setAmbientPanelOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-extrabold border shrink-0"
+            style={{
+              background: ambientPanelOpen ? 'var(--acc)' : 'var(--hero)',
+              color: ambientPanelOpen ? 'var(--acc-ink)' : 'var(--ink)',
+              borderColor: ambientPanelOpen ? 'var(--acc)' : 'var(--line)',
+            }}
+            title="Layer rain, fireplace, café & ocean ambient sounds underneath your music"
+          >
+            <CloudRain className="w-3.5 h-3.5" />
+            <span>Ambient</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="music-hub-appearance-btn"
             onClick={() => openAppearanceStudio('appearance')}
             aria-label="Appearance & Glass Studio"
@@ -670,6 +706,8 @@ export function MusicHubView() {
           </button>
         </div>
       </div>
+
+      {ambientPanelOpen && <CozyAmbientDesk compact />}
 
       {/* Listen Together mounts the full synchronized MusicRoomView */}
       {hubTab === 'together' ? (
@@ -1482,31 +1520,53 @@ export function MusicHubView() {
                       {playback.channelTitle || activeRoom?.name || 'Listen Together'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      toggleLike({
-                        id: `yt_${playback.videoId}`,
-                        videoId: playback.videoId!,
-                        title: playback.title || 'Synchronized Track',
-                        artist: playback.channelTitle || 'YouTube Music',
-                        thumbnail: playback.thumbnail || '',
-                        durationSec: durationSec || playback.durationSec || 0,
-                      })
-                    }
-                    aria-label="Toggle liked song"
-                    className="w-9 h-9 rounded-full grid place-items-center border shrink-0"
-                    style={{
-                      background: isLiked(`yt_${playback.videoId}`) ? 'var(--soft)' : 'var(--hero)',
-                      borderColor: 'var(--line)',
-                      color: isLiked(`yt_${playback.videoId}`) ? 'var(--acc)' : 'var(--mut)',
-                    }}
-                  >
-                    <Heart
-                      className="w-4 h-4"
-                      fill={isLiked(`yt_${playback.videoId}`) ? 'currentColor' : 'none'}
-                    />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        shareSongToChat({
+                          title: playback.title || 'Synchronized Track',
+                          artist: playback.channelTitle || 'YouTube Music',
+                          videoId: playback.videoId || undefined,
+                        })
+                      }
+                      aria-label="Share current song to Couple Chat"
+                      title="Share to Couple Chat"
+                      className="w-9 h-9 rounded-full grid place-items-center border shrink-0"
+                      style={{
+                        background: 'var(--hero)',
+                        borderColor: 'var(--line)',
+                        color: 'var(--ink)',
+                      }}
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleLike({
+                          id: `yt_${playback.videoId}`,
+                          videoId: playback.videoId!,
+                          title: playback.title || 'Synchronized Track',
+                          artist: playback.channelTitle || 'YouTube Music',
+                          thumbnail: playback.thumbnail || '',
+                          durationSec: durationSec || playback.durationSec || 0,
+                        })
+                      }
+                      aria-label="Toggle liked song"
+                      className="w-9 h-9 rounded-full grid place-items-center border shrink-0"
+                      style={{
+                        background: isLiked(`yt_${playback.videoId}`) ? 'var(--soft)' : 'var(--hero)',
+                        borderColor: 'var(--line)',
+                        color: isLiked(`yt_${playback.videoId}`) ? 'var(--acc)' : 'var(--mut)',
+                      }}
+                    >
+                      <Heart
+                        className="w-4 h-4"
+                        fill={isLiked(`yt_${playback.videoId}`) ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-1">

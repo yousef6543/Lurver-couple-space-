@@ -21,6 +21,7 @@ import { useWallpaper } from '../context/WallpaperContext';
 import { useAppearance } from '../context/AppearanceContext';
 import { formatScratchpadTimestamp } from '../utils/spaceLogic';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function TopBar({ subtitle }: { subtitle?: string }) {
   const {
@@ -415,6 +416,10 @@ export function TopBar({ subtitle }: { subtitle?: string }) {
             </button>
 
             <div className="my-1.5 border-t" style={{ borderColor: 'var(--line)' }} />
+
+            <div className="px-2 py-1">
+              <PWAInstallButton compact />
+            </div>
 
             <button
               type="button"

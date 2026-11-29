@@ -5,6 +5,7 @@ import {
   shouldSeekForDrift,
   type RoomPlaybackState,
 } from '../utils/musicSyncLogic';
+import { useAuth } from '../context/AuthContext';
 import { useAudioRemix } from '../context/AudioRemixContext';
 import { snapYouTubePlaybackRate } from '../utils/audioRemixLogic';
 import { loadYouTubeIframeApi } from '../utils/youtubeIframeLoader';
@@ -114,10 +115,14 @@ export function YouTubePlayer({
   });
   const [localMuted, setLocalMuted] = useState(false);
 
+  const { getIdToken } = useAuth();
   const loadedVideoIdRef = useRef<string | null>(null);
+  const fallbackTriedRef = useRef<Set<string>>(new Set());
   const suppressEventsUntilRef = useRef<number>(0);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
+  const getIdTokenRef = useRef(getIdToken);
+  getIdTokenRef.current = getIdToken;
 
   const callbacksRef = useRef({ onUserPlay, onUserPause, onTrackEnded, onProgressTick });
   callbacksRef.current = { onUserPlay, onUserPause, onTrackEnded, onProgressTick };
@@ -189,6 +194,41 @@ export function YouTubePlayer({
           }
         },
         onError: (e) => {
+          const pb = playbackRef.current;
+          if ((e.data === 101 || e.data === 150) && pb.videoId && !fallbackTriedRef.current.has(pb.videoId)) {
+            const origId = pb.videoId;
+            fallbackTriedRef.current.add(origId);
+            setPlayerError('Upload blocks embedding — searching for an embeddable audio version…');
+            void (async () => {
+              try {
+                const token = await getIdTokenRef.current().catch(() => null);
+                const qs = new URLSearchParams({
+                  title: pb.title || origId,
+                  artist: pb.channelTitle || '',
+                  excludeVideoId: origId,
+                });
+                const resp = await fetch(`/api/youtube/embed-fallback?${qs.toString()}`, {
+                  headers: token ? { Authorization: `Bearer ${token}` } : {},
+                });
+                if (resp.ok) {
+                  const data = (await resp.json()) as { item?: { videoId?: string } };
+                  const altId = data.item?.videoId;
+                  if (altId && altId !== origId && playerRef.current) {
+                    loadedVideoIdRef.current = altId;
+                    setPlayerError(null);
+                    const startPos = computeExpectedPosition(playbackRef.current, getServerNow());
+                    suppressEventsUntilRef.current = Date.now() + 1400;
+                    playerRef.current.loadVideoById({ videoId: altId, startSeconds: startPos });
+                    return;
+                  }
+                }
+              } catch {
+                // Fall through to error message
+              }
+              setPlayerError(describeYouTubeError(e.data));
+            })();
+            return;
+          }
           setPlayerError(describeYouTubeError(e.data));
         },
       },

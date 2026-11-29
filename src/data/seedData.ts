@@ -18,6 +18,19 @@ import {
   createEmptyPrayersState,
   type SharedPrayersState,
 } from '../utils/prayerLogic.ts';
+import {
+  createDefaultDecisionWheelState,
+  createEmptyCinemaState,
+  createEmptyDoodleState,
+  type MemoryMapPin,
+  type PolaroidCardPosition,
+  type SharedCinemaState,
+  type SharedDailyQuestionsState,
+  type SharedDecisionWheelState,
+  type SharedDoodleState,
+  type SharedMoodMap,
+  type TimeCapsuleLetter,
+} from '../utils/creativeSpaceLogic.ts';
 
 export interface ChatMessage {
   id: string;
@@ -69,6 +82,14 @@ export interface SharedSpaceState {
   chat: ChatStoreState;
   scratchpad: ScratchpadState;
   prayers?: SharedPrayersState;
+  moodStatuses?: SharedMoodMap;
+  timeCapsules?: TimeCapsuleLetter[];
+  dailyQuestions?: SharedDailyQuestionsState;
+  decisionWheel?: SharedDecisionWheelState;
+  doodleState?: SharedDoodleState;
+  cinemaState?: SharedCinemaState;
+  memoryMapPins?: MemoryMapPin[];
+  polaroidLayout?: Record<string, PolaroidCardPosition>;
   health: SharedHealthState;
 }
 
@@ -96,6 +117,14 @@ export function createEmptyWorkspacePayload(): WorkspaceSyncPayload {
       updatedAt: 0,
     },
     prayers: createEmptyPrayersState(),
+    moodStatuses: {},
+    timeCapsules: [],
+    dailyQuestions: { entries: [], gratitudeNotes: [] },
+    decisionWheel: createDefaultDecisionWheelState(),
+    doodleState: createEmptyDoodleState(),
+    cinemaState: createEmptyCinemaState(),
+    memoryMapPins: [],
+    polaroidLayout: {},
   };
 }
 

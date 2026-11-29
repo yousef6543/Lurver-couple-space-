@@ -1837,6 +1837,168 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     }
   });
 
+  app.get('/api/youtube/embed-fallback', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 120) : '';
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim().slice(0, 80) : '';
+    const excludeVideoId = typeof req.query.excludeVideoId === 'string' ? req.query.excludeVideoId.trim() : '';
+    if (!title) {
+      res.status(400).json({ error: 'Track title is required.' });
+      return;
+    }
+    const cacheKey = `embed_fallback::${title.toLowerCase()}::${artist.toLowerCase()}::${excludeVideoId}`;
+    const hit = getCachedSearch(cacheKey);
+    if (hit && hit.items.length > 0) {
+      res.json({ item: hit.items[0], alternatives: hit.items.slice(0, 5), cached: true });
+      return;
+    }
+    try {
+      const searchTerms = `${title} ${artist} lyrics audio`.trim();
+      const ytResult = await searchYouTubeInnerTube(searchTerms, 'youtube', 10);
+      const candidates = ytResult.items
+        .filter((it) => it.videoId && it.videoId !== excludeVideoId)
+        .sort((a, b) => {
+          const score = (item: typeof a) => {
+            let s = 0;
+            const t = item.title.toLowerCase();
+            const ch = (item.channelTitle || '').toLowerCase();
+            if (t.includes('lyric') || t.includes('audio') || t.includes('slowed') === false) s += 2;
+            if (ch.includes('lyric') || ch.includes('vibes') || ch.includes('topic')) s += 2;
+            if (ch.includes('vevo')) s -= 4;
+            if (t.includes('official music video')) s -= 2;
+            return s;
+          };
+          return score(b) - score(a);
+        });
+      if (candidates.length === 0) {
+        res.status(404).json({ error: 'No embeddable alternative found.' });
+        return;
+      }
+      setCachedSearch(cacheKey, candidates.slice(0, 5), ytResult.sourceNote);
+      res.json({ item: candidates[0], alternatives: candidates.slice(0, 5), cached: false });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to find embeddable fallback.' });
+    }
+  });
+
+  const weatherProxyCache = new Map<string, { data: Record<string, unknown>; expiresAt: number }>();
+
+  app.get('/api/weather', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const rawLat = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
+    const rawLng = typeof req.query.lng === 'string' ? Number(req.query.lng) : NaN;
+    const rawCity = typeof req.query.city === 'string' ? req.query.city.trim().slice(0, 80) : '';
+
+    let lat = Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : NaN;
+    let lng = Number.isFinite(rawLng) && rawLng >= -180 && rawLng <= 180 ? rawLng : NaN;
+    let cityLabel = rawCity;
+    let countryLabel = '';
+
+    try {
+      if ((Number.isNaN(lat) || Number.isNaN(lng)) && rawCity) {
+        const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(rawCity)}&count=1&language=en&format=json`;
+        const geoResp = await fetch(geoUrl);
+        if (geoResp.ok) {
+          const geoData = (await geoResp.json()) as {
+            results?: Array<{ name?: string; country?: string; latitude?: number; longitude?: number }>;
+          };
+          const first = geoData.results?.[0];
+          if (first && typeof first.latitude === 'number' && typeof first.longitude === 'number') {
+            lat = first.latitude;
+            lng = first.longitude;
+            cityLabel = first.name || rawCity;
+            countryLabel = first.country || '';
+          }
+        }
+      }
+
+      if (Number.isNaN(lat) || Number.isNaN(lng)) {
+        res.status(400).json({ error: 'Provide valid latitude/longitude or city name.' });
+        return;
+      }
+
+      const cacheKey = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+      const cached = weatherProxyCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({ ...cached.data, cached: true });
+        return;
+      }
+
+      const meteoUrl =
+        `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat.toFixed(4))}` +
+        `&longitude=${encodeURIComponent(lng.toFixed(4))}` +
+        `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
+        `&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
+
+      const [meteoResp, reverseResp] = await Promise.all([
+        fetch(meteoUrl),
+        !cityLabel
+          ? fetch(
+              `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat.toFixed(4))}&longitude=${encodeURIComponent(lng.toFixed(4))}&localityLanguage=en`
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (!meteoResp.ok) {
+        res.status(502).json({ error: 'Weather service temporarily unavailable.' });
+        return;
+      }
+
+      const meteo = (await meteoResp.json()) as {
+        timezone?: string;
+        current?: {
+          temperature_2m?: number;
+          apparent_temperature?: number;
+          relative_humidity_2m?: number;
+          wind_speed_10m?: number;
+          weather_code?: number;
+          is_day?: number;
+        };
+        daily?: {
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+        };
+      };
+
+      if (reverseResp && reverseResp.ok) {
+        const rev = (await reverseResp.json().catch(() => ({}))) as {
+          city?: string;
+          locality?: string;
+          principalSubdivision?: string;
+          countryName?: string;
+        };
+        cityLabel = rev.city || rev.locality || rev.principalSubdivision || 'Your Location';
+        countryLabel = rev.countryName || '';
+      }
+
+      const snapshot = {
+        locationName: cityLabel || 'Your Location',
+        country: countryLabel || undefined,
+        latitude: Number(lat.toFixed(4)),
+        longitude: Number(lng.toFixed(4)),
+        temperatureC: Math.round(Number(meteo.current?.temperature_2m ?? 22)),
+        apparentTempC: Math.round(Number(meteo.current?.apparent_temperature ?? meteo.current?.temperature_2m ?? 22)),
+        humidity: Math.round(Number(meteo.current?.relative_humidity_2m ?? 50)),
+        windKmh: Math.round(Number(meteo.current?.wind_speed_10m ?? 6)),
+        weatherCode: Number(meteo.current?.weather_code ?? 0),
+        isDay: Number(meteo.current?.is_day ?? 1) === 1,
+        highC:
+          typeof meteo.daily?.temperature_2m_max?.[0] === 'number'
+            ? Math.round(meteo.daily.temperature_2m_max[0])
+            : undefined,
+        lowC:
+          typeof meteo.daily?.temperature_2m_min?.[0] === 'number'
+            ? Math.round(meteo.daily.temperature_2m_min[0])
+            : undefined,
+        timezone: meteo.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        fetchedAt: Date.now(),
+      };
+
+      weatherProxyCache.set(cacheKey, { data: snapshot, expiresAt: Date.now() + 5 * 60_000 });
+      res.json(snapshot);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to fetch local weather.' });
+    }
+  });
+
   app.get('/api/youtube/home', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const rawMood = typeof req.query.mood === 'string' ? req.query.mood.trim() : 'All';
     const mood = rawMood === 'All' || Object.prototype.hasOwnProperty.call(HOME_MOOD_QUERIES, rawMood)
@@ -2502,6 +2664,39 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     res.json({ notification, notifications: nextNotifications });
   });
 
+  const ALLOWED_LIVE_EVENTS = new Set([
+    'HEARTBEAT_NUDGE',
+    'CINEMA_REACTION',
+    'DOODLE_EVENT',
+    'WHEEL_SPIN',
+  ]);
+
+  app.post('/api/couple/live-event', async (req, res) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const body = (req.body || {}) as { eventType?: string; payload?: Record<string, unknown> };
+    const eventType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
+    if (!ALLOWED_LIVE_EVENTS.has(eventType)) {
+      res.status(400).json({ error: 'Unsupported live event type.' });
+      return;
+    }
+    const payload =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? body.payload
+        : {};
+    const spaceKey = getSpaceKeyForAccount(account);
+    const message = {
+      type: 'COUPLE_LIVE_EVENT',
+      eventType,
+      actor: account.partnerSlot,
+      actorName: account.displayName,
+      payload,
+      sentAt: Date.now(),
+    };
+    broadcastCoupleEvent(spaceKey, message);
+    res.json({ ok: true, event: message });
+  });
+
   app.post('/api/couple/notes', async (req, res) => {
     const account = await authenticateCoupleAccount(req, res, tokenVerifier);
     if (!account) return;
@@ -3098,13 +3293,45 @@ export function createApp(tokenVerifier: (token: string) => Promise<VerifiedUser
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     const replyToMsgId = typeof req.body?.replyToMsgId === 'number' ? req.body.replyToMsgId : undefined;
     const topicId = typeof req.body?.topicId === 'number' ? req.body.topicId : undefined;
+    const silent = Boolean(req.body?.silent);
+    const scheduleDate =
+      typeof req.body?.scheduleDate === 'number' && Number.isFinite(req.body.scheduleDate)
+        ? req.body.scheduleDate
+        : undefined;
     try {
-      const message = await telegramService.sendMessage(account.uid, peerId, text, replyToMsgId, topicId);
+      const message = await telegramService.sendMessage(account.uid, peerId, text, replyToMsgId, topicId, {
+        silent,
+        scheduleDate,
+      });
       res.json({ message });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to send message.';
       res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
     }
+  });
+
+  app.post('/api/telegram/dialogs/:peerId/typing', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const peerId = String(req.params.peerId || '').trim();
+    if (!isValidTelegramPeerId(peerId)) {
+      res.status(400).json({ error: 'Invalid Telegram peer identifier.' });
+      return;
+    }
+    try {
+      await telegramService.sendTyping(account.uid, peerId);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send typing state.';
+      res.status(msg === 'NOT_CONNECTED' ? 401 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/telegram/unread-summary', async (req: Request, res: Response) => {
+    const account = await authenticateCoupleAccount(req, res, tokenVerifier);
+    if (!account) return;
+    const summary = await telegramService.getUnreadSummary(account.uid);
+    res.json(summary);
   });
 
   app.post(
@@ -3820,6 +4047,29 @@ export function attachCoupleWebSocketServer(
         const msg = JSON.parse(String(raw)) as Record<string, unknown>;
         if (msg.type === 'PING') {
           ws.send(JSON.stringify({ type: 'PONG', serverNow: Date.now() }));
+          return;
+        }
+        if (msg.type === 'COUPLE_LIVE_EVENT') {
+          const eventType = typeof msg.eventType === 'string' ? msg.eventType.trim() : '';
+          if (
+            eventType === 'HEARTBEAT_NUDGE' ||
+            eventType === 'CINEMA_REACTION' ||
+            eventType === 'DOODLE_EVENT' ||
+            eventType === 'WHEEL_SPIN'
+          ) {
+            const payload =
+              msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+                ? (msg.payload as Record<string, unknown>)
+                : {};
+            broadcastCoupleEvent(client.spaceKey, {
+              type: 'COUPLE_LIVE_EVENT',
+              eventType,
+              actor: client.partner,
+              actorName: account.displayName,
+              payload,
+              sentAt: Date.now(),
+            });
+          }
         }
       } catch {
         // Ignore malformed frames

@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import type { ChatMessage } from '../data/seedData';
-import { tokenizeChatText } from '../utils/spaceLogic';
+import { toIsoDate, tokenizeChatText } from '../utils/spaceLogic';
+import { getMoodPreset } from '../utils/creativeSpaceLogic';
 
 const EMOJIS = [
   '😀', '😂', '🥰', '😍', '😘', '🤗',
@@ -100,10 +101,23 @@ function RichText({ text }: { text: string }) {
 }
 
 export function ChatView() {
-  const { isPaired, pairedPartnerName, state, updateChat, showToast } = useSpace();
+  const {
+    isPaired,
+    pairedPartnerName,
+    activePartner,
+    peerPartner,
+    state,
+    updateChat,
+    addMemory,
+    addTask,
+    addEvent,
+    showToast,
+  } = useSpace();
   const chat = state.chat;
   const partnerLabel = isPaired ? pairedPartnerName : 'Partner';
   const partnerInitial = partnerLabel.slice(0, 1).toUpperCase() || 'P';
+  const partnerMood = state.moodStatuses?.[peerPartner];
+  const partnerMoodPreset = partnerMood ? getMoodPreset(partnerMood.moodId) : undefined;
 
   const [curThread, setCurThread] = useState<'us' | 'sv'>('us');
   const [vanishMode, setVanishMode] = useState(false);
@@ -539,14 +553,29 @@ export function ChatView() {
             {curThread === 'us' ? partnerInitial : '🔖'}
           </div>
           <div className="min-w-0 flex-1 ml-1">
-            <strong className="block text-base leading-tight truncate">
-              {curThread === 'us' ? partnerLabel : 'Saved messages'}
-            </strong>
-            <small className="block text-xs" style={{ color: 'var(--mut)' }}>
+            <div className="flex items-center gap-2 min-w-0">
+              <strong className="block text-base leading-tight truncate">
+                {curThread === 'us' ? partnerLabel : 'Saved messages'}
+              </strong>
+              {curThread === 'us' && partnerMoodPreset && (
+                <span
+                  data-testid="chat-partner-mood"
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border truncate max-w-[200px]"
+                  style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                  title={partnerMood?.customNote || partnerMoodPreset.label}
+                >
+                  <span>{partnerMoodPreset.emoji}</span>
+                  <span className="truncate">{partnerMood?.customNote || partnerMoodPreset.label}</span>
+                </span>
+              )}
+            </div>
+            <small className="block text-xs truncate" style={{ color: 'var(--mut)' }}>
               {curThread === 'us'
-                ? isPaired
-                  ? 'paired 1-to-1'
-                  : 'pair with your partner to chat together'
+                ? partnerMoodPreset
+                  ? `${partnerMoodPreset.emoji} ${partnerMood?.customNote || partnerMoodPreset.label}${partnerMood?.city ? ` · ${partnerMood.city}` : ''}`
+                  : isPaired
+                    ? 'paired 1-to-1'
+                    : 'pair with your partner to chat together'
                 : 'only you can see this'}
             </small>
           </div>
@@ -721,11 +750,27 @@ export function ChatView() {
                     ),
                   }));
                 }}
-                className={`relative max-w-[min(520px,84%)] px-3 py-2 rounded-[16px] shadow-xs break-words ${
+                className={`group relative max-w-[min(520px,84%)] px-3 py-2 rounded-[16px] shadow-xs break-words ${
                   isMe ? 'self-end' : 'self-start'
                 } ${m.rx ? 'mb-3' : ''}`}
                 style={{ background: isMe ? 'var(--out)' : 'var(--card)' }}
               >
+                {!m.del && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setContextMsg({ msg: m, x: rect.left, y: rect.bottom + 6 });
+                    }}
+                    aria-label="Message actions"
+                    title="Reply, react, save to Memories, Task, or Calendar"
+                    className={`absolute top-1 ${isMe ? '-left-7' : '-right-7'} w-6 h-6 rounded-full grid place-items-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity`}
+                    style={{ background: 'var(--card)', color: 'var(--mut)' }}
+                  >
+                    <MoreVertical className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 {m.pin && <span className="absolute -top-2 -left-1 text-xs">📌</span>}
 
                 {quoted && (
@@ -1202,6 +1247,74 @@ export function ChatView() {
             >
               🔖 Save to Saved messages
             </button>
+            {(contextMsg.msg.k === 't' || contextMsg.msg.k === 'img') && !contextMsg.msg.del && (
+              <>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--line)' }} />
+                <button
+                  type="button"
+                  data-testid="chat-action-save-memory"
+                  onClick={() => {
+                    const text = (contextMsg.msg.x || '').trim();
+                    addMemory({
+                      title: text ? text.slice(0, 60) : 'Moment from chat',
+                      caption: text || 'Saved directly from Couple Chat.',
+                      location: 'Couple Chat',
+                      date: toIsoDate(new Date(contextMsg.msg.ts)),
+                      author: activePartner,
+                      tag: 'Everyday',
+                      favorite: true,
+                      imageUrl: contextMsg.msg.k === 'img' && contextMsg.msg.u ? contextMsg.msg.u : undefined,
+                    });
+                    setContextMsg(null);
+                  }}
+                  className="block w-full text-left px-3 py-1.5 rounded-xl text-sm font-semibold hover:bg-[var(--soft)]"
+                >
+                  ✨ Save to Memories
+                </button>
+                {contextMsg.msg.k === 't' && (contextMsg.msg.x || '').trim() && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="chat-action-make-task"
+                      onClick={() => {
+                        addTask({
+                          title: (contextMsg.msg.x || '').trim().slice(0, 90),
+                          assignee: 'Both',
+                          dueDate: toIsoDate(new Date()),
+                          dueTime: 'Today',
+                          statusLabel: 'from chat',
+                          done: false,
+                          category: 'shared',
+                          priority: 'medium',
+                        });
+                        setContextMsg(null);
+                      }}
+                      className="block w-full text-left px-3 py-1.5 rounded-xl text-sm font-semibold hover:bg-[var(--soft)]"
+                    >
+                      ✅ Turn into Shared Task
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="chat-action-add-calendar"
+                      onClick={() => {
+                        addEvent({
+                          title: (contextMsg.msg.x || '').trim().slice(0, 80),
+                          date: toIsoDate(new Date()),
+                          time: '7:00 PM',
+                          category: 'date',
+                          notes: 'Created from Couple Chat',
+                          createdBy: activePartner,
+                        });
+                        setContextMsg(null);
+                      }}
+                      className="block w-full text-left px-3 py-1.5 rounded-xl text-sm font-semibold hover:bg-[var(--soft)]"
+                    >
+                      📅 Add to Shared Calendar
+                    </button>
+                  </>
+                )}
+              </>
+            )}
             {contextMsg.msg.w === 'me' && (
               <button
                 type="button"

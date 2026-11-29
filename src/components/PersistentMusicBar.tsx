@@ -6,6 +6,7 @@ import {
   Headphones,
   ListMusic,
   Maximize2,
+  MessageSquarePlus,
   Music2,
   Pause,
   Play,
@@ -39,7 +40,7 @@ const FLOATING_POS_STORAGE_KEY = 'ss-floating-yt-pos-v2';
 
 export function PersistentMusicBar() {
   const { user } = useAuth();
-  const { view, roomSubTab, openRooms, showToast } = useSpace();
+  const { view, roomSubTab, openRooms, showToast, shareSongToChat } = useSpace();
   const { settings: appSettings } = useAppearance();
   const {
     activeRoom,
@@ -633,6 +634,32 @@ export function PersistentMusicBar() {
               >
                 <Headphones className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden lg:inline">{musicOnly ? 'Music Only' : 'Video'}</span>
+              </button>
+            )}
+
+            {hasTrack && (
+              <button
+                type="button"
+                data-testid="music-bar-share-chat-btn"
+                onClick={() => {
+                  const vid = usingStandalone
+                    ? standaloneTrack?.videoId
+                    : !usingLocal
+                      ? playback.videoId ?? undefined
+                      : undefined;
+                  const artist = usingLocal
+                    ? activeLocalTrack!.artist
+                    : usingStandalone
+                      ? standaloneTrack!.artist
+                      : playback.channelTitle || 'YouTube';
+                  shareSongToChat({ title: songTitle, artist, videoId: vid });
+                }}
+                aria-label="Share current song to Couple Chat"
+                title="Share current song to Couple Chat"
+                className="w-9 h-9 rounded-full grid place-items-center border transition-colors hover:bg-[var(--soft)] shrink-0"
+                style={{ background: 'var(--hero)', color: 'var(--ink)', borderColor: 'var(--line)' }}
+              >
+                <MessageSquarePlus className="w-4 h-4" />
               </button>
             )}
 

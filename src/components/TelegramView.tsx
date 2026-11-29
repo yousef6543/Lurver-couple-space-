@@ -3,9 +3,11 @@ import {
   ArrowDown,
   ArrowLeft,
   BarChart3,
+  BellOff,
   Check,
   CheckCheck,
   CheckSquare,
+  Clock,
   Download,
   Edit3,
   FileText,
@@ -60,6 +62,7 @@ import {
   sendTelegramMessage,
   sendTelegramPoll,
   sendTelegramSavedGif,
+  sendTelegramTyping,
   startTelegramQrLogin,
   toggleTelegramMuteChat,
   verifyTelegramCode,
@@ -170,10 +173,12 @@ function TelegramMediaAttachment({
   peerId,
   message,
   getToken,
+  onOpenLightbox,
 }: {
   peerId: string;
   message: TelegramMessageItem;
   getToken: () => Promise<string | null>;
+  onOpenLightbox?: (media: { url: string; kind: 'photo' | 'video'; caption?: string }) => void;
 }) {
   const [blobInfo, setBlobInfo] = useState<{ url: string; mimeType: string; fileName: string } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -247,22 +252,32 @@ function TelegramMediaAttachment({
   if ((message.mediaKind === 'photo' || message.mediaKind === 'sticker') && blobInfo) {
     return (
       <div className="mb-1.5">
-        <img
-          src={blobInfo.url}
-          alt={message.mediaFileName || 'Telegram media'}
-          className={
-            message.mediaKind === 'sticker'
-              ? 'max-w-[180px] max-h-[180px] rounded-xl object-contain'
-              : 'max-w-full max-h-[300px] rounded-2xl object-cover border border-black/10'
+        <button
+          type="button"
+          onClick={() =>
+            message.mediaKind === 'photo' &&
+            onOpenLightbox?.({ url: blobInfo.url, kind: 'photo', caption: message.text })
           }
-        />
+          className={message.mediaKind === 'photo' ? 'block cursor-zoom-in text-start' : 'block text-start'}
+          aria-label={message.mediaKind === 'photo' ? 'Open full-screen photo' : 'Sticker'}
+        >
+          <img
+            src={blobInfo.url}
+            alt={message.mediaFileName || 'Telegram media'}
+            className={
+              message.mediaKind === 'sticker'
+                ? 'max-w-[180px] max-h-[180px] rounded-xl object-contain'
+                : 'max-w-full max-h-[300px] rounded-2xl object-cover border border-black/10'
+            }
+          />
+        </button>
       </div>
     );
   }
 
   if ((message.mediaKind === 'video' || message.mediaKind === 'gif') && blobInfo) {
     return (
-      <div className="mb-1.5">
+      <div className="mb-1.5 relative group/vid">
         <video
           src={blobInfo.url}
           controls
@@ -270,6 +285,15 @@ function TelegramMediaAttachment({
           loop={message.mediaKind === 'gif'}
           className="max-w-full max-h-[280px] rounded-2xl bg-black"
         />
+        {onOpenLightbox && (
+          <button
+            type="button"
+            onClick={() => onOpenLightbox({ url: blobInfo.url, kind: 'video', caption: message.text })}
+            className="mt-1 text-[11px] font-bold underline opacity-80 hover:opacity-100"
+          >
+            Open full-screen
+          </button>
+        )}
       </div>
     );
   }
@@ -362,6 +386,14 @@ export function TelegramView() {
   const [showChecklistModal, setShowChecklistModal] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [forwardMsg, setForwardMsg] = useState<TelegramMessageItem | null>(null);
+  const [showSendOptions, setShowSendOptions] = useState(false);
+  const [customScheduleLocal, setCustomScheduleLocal] = useState('');
+  const [mediaLightbox, setMediaLightbox] = useState<{
+    url: string;
+    kind: 'photo' | 'video';
+    caption?: string;
+  } | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
 
   // In-chat search & wallpaper
   const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
@@ -763,13 +795,13 @@ export function TelegramView() {
   }, [recordingVoice]);
 
   // Messaging handlers
-  const handleSendOrEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendWithOptions = async (opts?: { silent?: boolean; scheduleDate?: number }) => {
     if (!activePeer) return;
     const text = draft.trim();
     if (!text) return;
 
     setSending(true);
+    setShowSendOptions(false);
     try {
       if (editingMsg) {
         const updated = await editTelegramMessage(getIdToken, activePeer.peerId, editingMsg.id, text);
@@ -782,9 +814,15 @@ export function TelegramView() {
           activePeer.peerId,
           text,
           replyTo?.id,
-          activeTopicId ?? undefined
+          activeTopicId ?? undefined,
+          opts
         );
-        setMessages((prev) => [...prev, sent]);
+        if (opts?.scheduleDate) {
+          showToast('Scheduled message queued in Telegram');
+        } else {
+          setMessages((prev) => [...prev, sent]);
+          if (opts?.silent) showToast('Sent silently');
+        }
         setReplyTo(null);
         setDraft('');
         setShowComposerEmojiPicker(false);
@@ -797,6 +835,21 @@ export function TelegramView() {
       setSending(false);
     }
   };
+
+  const handleSendOrEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await handleSendWithOptions();
+  };
+
+  const emitTypingDebounced = useCallback(
+    (peerId: string) => {
+      const now = Date.now();
+      if (now - lastTypingEmitRef.current < 4500) return;
+      lastTypingEmitRef.current = now;
+      void sendTelegramTyping(getIdToken, peerId).catch(() => {});
+    },
+    [getIdToken]
+  );
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1044,7 +1097,7 @@ export function TelegramView() {
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else {
-      showToast(`Pinned message #${msgId} is earlier in chat history.`);
+      showToast(`Message #${msgId} is earlier in chat history — tap “Load older messages”.`);
     }
     window.setTimeout(() => setHighlightedMsgId(null), 2200);
   };
@@ -2009,6 +2062,7 @@ export function TelegramView() {
                   displayedMessages.map((m) => (
                     <div
                       id={`tg-msg-${m.id}`}
+                      data-tg-msg-id={m.id}
                       key={m.id}
                       className={`flex flex-col ${m.out ? 'items-end' : 'items-start'} group transition-all ${
                         highlightedMsgId === m.id ? 'ring-2 ring-[#229ED9] rounded-2xl p-1' : ''
@@ -2054,7 +2108,12 @@ export function TelegramView() {
                             </button>
                           )}
 
-                          <TelegramMediaAttachment peerId={activePeer.peerId} message={m} getToken={getIdToken} />
+                          <TelegramMediaAttachment
+                            peerId={activePeer.peerId}
+                            message={m}
+                            getToken={getIdToken}
+                            onOpenLightbox={(media) => setMediaLightbox(media)}
+                          />
 
                           {/* Interactive Poll Card */}
                           {m.poll && (
@@ -2442,7 +2501,13 @@ export function TelegramView() {
                   <input
                     type="text"
                     value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft(val);
+                      if (val.trim() && activePeer && !editingMsg) {
+                        emitTypingDebounced(activePeer.peerId);
+                      }
+                    }}
                     placeholder={
                       editingMsg
                         ? 'Edit your message…'
@@ -2462,6 +2527,7 @@ export function TelegramView() {
                   onClick={() => {
                     setShowAttachMenu((v) => !v);
                     setShowComposerEmojiPicker(false);
+                    setShowSendOptions(false);
                   }}
                   disabled={sending || recordingVoice}
                   aria-label="Attachments, poll, checklist, location"
@@ -2491,14 +2557,102 @@ export function TelegramView() {
                     <Square className="w-4 h-4 fill-current" />
                   </button>
                 ) : draft.trim() ? (
-                  <button
-                    type="submit"
-                    disabled={sending}
-                    aria-label={editingMsg ? 'Save edited message' : 'Send Telegram message'}
-                    className="w-10 h-10 rounded-full grid place-items-center text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] shrink-0 disabled:opacity-50"
-                  >
-                    {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                  </button>
+                  <div className="relative flex items-center gap-1 shrink-0">
+                    {!editingMsg && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSendOptions((v) => !v);
+                          setShowAttachMenu(false);
+                          setShowComposerEmojiPicker(false);
+                        }}
+                        aria-label="Silent or scheduled send options"
+                        title="Send silently or schedule"
+                        className="w-9 h-9 rounded-full grid place-items-center border hover:bg-[var(--soft)]"
+                        style={{
+                          borderColor: 'var(--line)',
+                          color: showSendOptions ? '#229ED9' : 'var(--mut)',
+                        }}
+                      >
+                        <Clock className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {showSendOptions && !editingMsg && (
+                      <div
+                        className="absolute bottom-12 end-0 z-30 w-60 p-2 rounded-2xl border shadow-xl space-y-1.5"
+                        style={{ background: 'var(--wall)', borderColor: 'var(--line)' }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleSendWithOptions({ silent: true })}
+                          className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                        >
+                          <BellOff className="w-3.5 h-3.5 text-[#229ED9]" />
+                          <span>Send Without Sound</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendWithOptions({
+                              scheduleDate: Math.floor(Date.now() / 1000) + 15 * 60,
+                            })
+                          }
+                          className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                        >
+                          <Clock className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Schedule in 15 min</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendWithOptions({
+                              scheduleDate: Math.floor(Date.now() / 1000) + 60 * 60,
+                            })
+                          }
+                          className="w-full text-start px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-[var(--soft)]"
+                        >
+                          <Clock className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Schedule in 1 hour</span>
+                        </button>
+                        <div className="pt-1.5 border-t space-y-1.5" style={{ borderColor: 'var(--line)' }}>
+                          <input
+                            type="datetime-local"
+                            value={customScheduleLocal}
+                            onChange={(e) => setCustomScheduleLocal(e.target.value)}
+                            aria-label="Custom schedule date and time"
+                            className="w-full px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border"
+                            style={{ background: 'var(--hero)', borderColor: 'var(--line)', color: 'var(--ink)' }}
+                          />
+                          <button
+                            type="button"
+                            disabled={!customScheduleLocal}
+                            onClick={() => {
+                              const ms = Date.parse(customScheduleLocal);
+                              if (!Number.isFinite(ms) || ms <= Date.now() + 15000) {
+                                showToast('Pick a future date and time.');
+                                return;
+                              }
+                              void handleSendWithOptions({ scheduleDate: Math.floor(ms / 1000) });
+                              setCustomScheduleLocal('');
+                            }}
+                            className="w-full py-1.5 rounded-xl text-[11px] font-extrabold text-white bg-[#229ED9] disabled:opacity-45"
+                          >
+                            Schedule Custom Time
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={sending}
+                      aria-label={editingMsg ? 'Save edited message' : 'Send Telegram message'}
+                      className="w-10 h-10 rounded-full grid place-items-center text-white bg-gradient-to-r from-[#2AABEE] to-[#229ED9] shrink-0 disabled:opacity-50"
+                    >
+                      {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -2632,6 +2786,42 @@ export function TelegramView() {
             }
           }}
         />
+      )}
+      {mediaLightbox && (
+        <div
+          data-testid="telegram-media-lightbox"
+          className="fixed inset-0 z-[110] bg-black/90 flex flex-col items-center justify-center p-4 gap-3"
+          onClick={() => setMediaLightbox(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setMediaLightbox(null)}
+            aria-label="Close media viewer"
+            className="absolute top-4 end-4 w-10 h-10 rounded-full bg-white/15 text-white grid place-items-center hover:bg-white/25"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div onClick={(e) => e.stopPropagation()} className="max-w-[92vw] max-h-[82vh] flex flex-col items-center gap-3">
+            {mediaLightbox.kind === 'photo' ? (
+              <img
+                src={mediaLightbox.url}
+                alt="Full-screen Telegram photo"
+                className="max-w-full max-h-[78vh] rounded-2xl object-contain shadow-2xl"
+              />
+            ) : (
+              <video
+                src={mediaLightbox.url}
+                controls
+                autoPlay
+                playsInline
+                className="max-w-full max-h-[78vh] rounded-2xl bg-black shadow-2xl"
+              />
+            )}
+            {mediaLightbox.caption && (
+              <p className="text-sm text-white/90 max-w-xl text-center">{mediaLightbox.caption}</p>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

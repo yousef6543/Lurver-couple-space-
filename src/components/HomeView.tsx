@@ -25,6 +25,8 @@ import {
 import { formatSingleCurrency } from '../utils/currencyLogic';
 import { TopBar } from './TopBar';
 import { PrayerHomeWidget } from './PrayerHomeWidget';
+import { WeatherWidget } from './WeatherWidget';
+import { CoupleHomeWidgets } from './CoupleHomeWidgets';
 
 export function HomeView() {
   const {
@@ -69,41 +71,52 @@ export function HomeView() {
     <div className="space-y-[18px]">
       <TopBar />
 
-      {/* Hero Section */}
-      <section className="surface-hero p-6 sm:p-9 lg:px-10 lg:py-9">
-        <h2 className="text-[28px] sm:text-[34px] lg:text-[40px] font-extrabold tracking-[-0.02em] leading-[1.15]">
-          A little more in sync.
-        </h2>
-        <p className="text-[17px] sm:text-[19px] mt-1.5" style={{ color: 'var(--mut)' }}>
-          Your shared life, one calm space at a time.
-        </p>
-        <div className="flex flex-wrap items-center gap-3 mt-7 mb-3.5">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 tabular-nums transition-opacity hover:opacity-90"
-            style={{ background: 'var(--soft)', color: 'var(--acc)' }}
-          >
-            <span>✦</span>
-            <span>{hasAnniversary ? `${daysCount.toLocaleString('en-US')} days` : 'Set anniversary date'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openRooms('music')}
-            className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 transition-opacity hover:opacity-90"
-            style={{ background: 'var(--card)', color: 'var(--acc)' }}
-          >
-            <Music2 className="w-4 h-4" />
-            <span>Open Music Room</span>
-          </button>
-        </div>
-        <p className="text-[15px]" style={{ color: 'var(--mut)' }}>
-          Today is better when planned together.
-        </p>
-      </section>
+      {/* Hero Section + Local Weather Glassmorphic Card */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr] gap-[18px] items-stretch">
+        <section className="surface-hero p-6 sm:p-9 lg:px-10 lg:py-9 flex flex-col justify-between">
+          <div>
+            <h2 className="text-[28px] sm:text-[34px] lg:text-[40px] font-extrabold tracking-[-0.02em] leading-[1.15]">
+              A little more in sync.
+            </h2>
+            <p className="text-[17px] sm:text-[19px] mt-1.5" style={{ color: 'var(--mut)' }}>
+              Your shared life, one calm space at a time.
+            </p>
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-3 mt-7 mb-3.5">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 tabular-nums transition-opacity hover:opacity-90"
+                style={{ background: 'var(--soft)', color: 'var(--acc)' }}
+              >
+                <span>✦</span>
+                <span>{hasAnniversary ? `${daysCount.toLocaleString('en-US')} days` : 'Set anniversary date'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openRooms('music')}
+                className="inline-flex items-center gap-2 font-bold rounded-full px-5 py-2.5 transition-opacity hover:opacity-90"
+                style={{ background: 'var(--card)', color: 'var(--acc)' }}
+              >
+                <Music2 className="w-4 h-4" />
+                <span>Open Music Room</span>
+              </button>
+            </div>
+            <p className="text-[15px]" style={{ color: 'var(--mut)' }}>
+              Today is better when planned together.
+            </p>
+          </div>
+        </section>
+
+        <WeatherWidget />
+      </div>
 
       {/* Strictly opt-in Muslim Prayer Widget (renders null unless user enabled Prayers) */}
       <PrayerHomeWidget />
+
+      {/* Mood & Heartbeat Strip + Daily Couple Question + Time-Capsule Letters */}
+      <CoupleHomeWidgets />
 
       {/* 4 Live KPI Stat Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">

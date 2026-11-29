@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
-import { Heart, ImagePlus, MapPin, Plus, Trash2, X } from 'lucide-react';
+import { Globe2, Heart, ImagePlus, LayoutGrid, MapPin, Plus, StickyNote, Trash2, X } from 'lucide-react';
 import { useSpace } from '../context/SpaceContext';
 import { toIsoDate, type SharedMemory } from '../utils/spaceLogic';
 import { TopBar } from './TopBar';
+import { MemoryWorldBucketMap, PolaroidScrapbookBoard } from './MemoriesScrapbookMap';
 
 const COVER_STYLES: Array<{ bg: string; dark: boolean }> = [
   { bg: 'linear-gradient(135deg, #ffd6de 0%, #f8edd2 100%)', dark: false },
@@ -41,6 +42,7 @@ function compressImageToDataUrl(file: File): Promise<string> {
 export function MemoriesView() {
   const { state, addMemory, toggleFavoriteMemory, deleteMemory, activePartner, resolveSlotLabel } = useSpace();
 
+  const [viewMode, setViewMode] = useState<'gallery' | 'scrapbook' | 'map'>('gallery');
   const [tagFilter, setTagFilter] = useState<'All' | 'Favorites' | SharedMemory['tag']>('All');
   const [composerOpen, setComposerOpen] = useState(false);
   const [lightbox, setLightbox] = useState<SharedMemory | null>(null);
@@ -191,26 +193,62 @@ export function MemoriesView() {
         </section>
       )}
 
-      {/* Tag Filters */}
-      <div className="flex flex-wrap gap-2">
-        {(['All', 'Favorites', 'Food', 'Date', 'Travel', 'Milestone', 'Everyday'] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            onClick={() => setTagFilter(t)}
-            className="px-4 py-2 rounded-full text-xs font-bold"
-            style={{
-              background: tagFilter === t ? 'var(--acc)' : 'var(--card)',
-              color: tagFilter === t ? 'var(--acc-ink)' : 'var(--ink)',
-            }}
-          >
-            {t}
-          </button>
-        ))}
+      {/* View Mode Switcher + Tag Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex items-center gap-1 p-1 rounded-full border"
+          style={{ background: 'var(--card)', borderColor: 'var(--line)' }}
+        >
+          {(
+            [
+              { id: 'gallery', label: 'Gallery', icon: LayoutGrid },
+              { id: 'scrapbook', label: 'Polaroid Scrapbook', icon: StickyNote },
+              { id: 'map', label: 'World Map', icon: Globe2 },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              data-testid={`memories-mode-${id}`}
+              onClick={() => setViewMode(id)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold transition-colors"
+              style={{
+                background: viewMode === id ? 'var(--acc)' : 'transparent',
+                color: viewMode === id ? 'var(--acc-ink)' : 'var(--ink)',
+              }}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {viewMode !== 'map' && (
+          <div className="flex flex-wrap gap-1.5">
+            {(['All', 'Favorites', 'Food', 'Date', 'Travel', 'Milestone', 'Everyday'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTagFilter(t)}
+                className="px-3.5 py-1.5 rounded-full text-xs font-bold"
+                style={{
+                  background: tagFilter === t ? 'var(--acc)' : 'var(--card)',
+                  color: tagFilter === t ? 'var(--acc-ink)' : 'var(--ink)',
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Memories Grid */}
-      {filtered.length === 0 ? (
+      {/* Mode Content */}
+      {viewMode === 'map' ? (
+        <MemoryWorldBucketMap />
+      ) : viewMode === 'scrapbook' ? (
+        <PolaroidScrapbookBoard memories={filtered} />
+      ) : filtered.length === 0 ? (
         <section className="surface-card p-10 text-center space-y-2">
           <p className="text-lg font-extrabold">No memories saved yet</p>
           <p className="text-sm max-w-md mx-auto" style={{ color: 'var(--mut)' }}>

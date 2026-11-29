@@ -225,6 +225,39 @@ export async function sendPrayerReminderRemote(
   }
 }
 
+export type CoupleLiveEventType =
+  | 'HEARTBEAT_NUDGE'
+  | 'CINEMA_REACTION'
+  | 'DOODLE_EVENT'
+  | 'WHEEL_SPIN';
+
+export interface CoupleLiveEventMessage {
+  type: 'COUPLE_LIVE_EVENT';
+  eventType: CoupleLiveEventType;
+  actor: PartnerName;
+  actorName?: string;
+  payload: Record<string, unknown>;
+  sentAt: number;
+}
+
+export async function sendCoupleLiveEventRemote(
+  eventType: CoupleLiveEventType,
+  payload: Record<string, unknown>,
+  auth: CoupleRequestAuth
+): Promise<boolean> {
+  if (!auth.token) return false;
+  try {
+    const resp = await fetch('/api/couple/live-event', {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({ eventType, payload }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function buildCoupleWebSocketUrl(token: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const params = new URLSearchParams({ token });
@@ -254,13 +287,20 @@ export type CoupleRemoteSyncEvent =
       notifications: CoupleNotification[];
       version: number;
     }
-  | { type: 'COUPLE_NOTIFICATIONS_SYNC'; notifications: CoupleNotification[]; version: number };
+  | { type: 'COUPLE_NOTIFICATIONS_SYNC'; notifications: CoupleNotification[]; version: number }
+  | CoupleLiveEventMessage;
 
 export const COUPLE_NOTES_SYNC_DOM_EVENT = 'syasya-yousef-remote-notes-sync';
+export const COUPLE_LIVE_EVENT_DOM_EVENT = 'syasya-yousef-couple-live-event';
 
 export function dispatchRemoteNotesSync(notes: OverlayNote[]) {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<OverlayNote[]>(COUPLE_NOTES_SYNC_DOM_EVENT, { detail: notes }));
+}
+
+export function dispatchCoupleLiveEvent(event: CoupleLiveEventMessage) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<CoupleLiveEventMessage>(COUPLE_LIVE_EVENT_DOM_EVENT, { detail: event }));
 }
 
 export type { OverlayNoteThemeId };

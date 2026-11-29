@@ -34,12 +34,15 @@ import {
 } from '../utils/coupleSyncLogic';
 import {
   buildCoupleWebSocketUrl,
+  dispatchCoupleLiveEvent,
   dispatchRemoteNotesSync,
   fetchCoupleSpaceState,
   markCoupleNotificationsReadRemote,
+  sendCoupleLiveEventRemote,
   sendPrayerReminderRemote,
   syncCoupleHealthRemote,
   syncCoupleWorkspaceRemote,
+  type CoupleLiveEventType,
   type CoupleRemoteSyncEvent,
 } from '../services/coupleSyncClient';
 import {
@@ -60,9 +63,23 @@ import {
   type FivePrayerId,
   type SharedPrayersState,
 } from '../utils/prayerLogic';
+import {
+  createDefaultDecisionWheelState,
+  createEmptyCinemaState,
+  createEmptyDoodleState,
+  getPromptForIsoDate,
+  type MemoryMapPin,
+  type PartnerMoodStatus,
+  type PolaroidCardPosition,
+  type SharedCinemaState,
+  type SharedDailyQuestionsState,
+  type SharedDecisionWheelState,
+  type SharedDoodleState,
+  type TimeCapsuleLetter,
+} from '../utils/creativeSpaceLogic';
 
 export type AppView = 'home' | 'chat' | 'telegram' | 'tasks' | 'calendar' | 'rooms' | 'money' | 'memories' | 'health' | 'prayers';
-export type RoomSubTab = 'study' | 'music';
+export type RoomSubTab = 'study' | 'music' | 'cinema' | 'doodle' | 'wheel';
 export type ThemeMode = 'light' | 'dark';
 
 const THEME_KEY = 'ss-user';
@@ -136,6 +153,22 @@ interface SpaceContextValue {
   togglePrayerCheckIn: (isoDate: string, prayerId: FivePrayerId) => void;
   sendPrayerReminder: (prayerId: FivePrayerId, prayerLabel: string, customMessage?: string) => void;
   updateTasbih: (phraseId: string, count: number, target: number) => void;
+  // Creative Couple Features & Live Events
+  sendLiveEvent: (eventType: CoupleLiveEventType, payload: Record<string, unknown>) => void;
+  sendHeartbeatNudge: (message?: string) => void;
+  updateMyMood: (patch: Partial<PartnerMoodStatus>) => void;
+  addTimeCapsule: (capsule: Omit<TimeCapsuleLetter, 'id' | 'author' | 'createdAt' | 'openedAt' | 'openedBy'>) => void;
+  openTimeCapsule: (id: string) => void;
+  deleteTimeCapsule: (id: string) => void;
+  answerDailyQuestion: (isoDate: string, answerText: string) => void;
+  addGratitudeNote: (text: string) => void;
+  updateDecisionWheel: (updater: (prev: SharedDecisionWheelState) => SharedDecisionWheelState) => void;
+  updateDoodleState: (updater: (prev: SharedDoodleState) => SharedDoodleState) => void;
+  updateCinemaState: (updater: (prev: SharedCinemaState) => SharedCinemaState) => void;
+  addMemoryMapPin: (pin: Omit<MemoryMapPin, 'id' | 'addedBy' | 'createdAt'>) => void;
+  deleteMemoryMapPin: (id: string) => void;
+  updatePolaroidPosition: (memoryId: string, pos: PolaroidCardPosition) => void;
+  shareSongToChat: (track: { title: string; artist: string; videoId?: string; url?: string }) => void;
   // Cross-account live notifications
   notifications: CoupleNotification[];
   unreadNotificationCount: number;
@@ -251,6 +284,37 @@ function mergeWorkspacePayload(raw: Partial<WorkspaceSyncPayload> | undefined): 
                 : {},
           }
         : createEmptyPrayersState(),
+    moodStatuses:
+      raw.moodStatuses && typeof raw.moodStatuses === 'object' ? raw.moodStatuses : {},
+    timeCapsules: Array.isArray(raw.timeCapsules) ? raw.timeCapsules.slice(0, 40) : [],
+    dailyQuestions:
+      raw.dailyQuestions && typeof raw.dailyQuestions === 'object'
+        ? {
+            entries: Array.isArray(raw.dailyQuestions.entries) ? raw.dailyQuestions.entries.slice(0, 120) : [],
+            gratitudeNotes: Array.isArray(raw.dailyQuestions.gratitudeNotes)
+              ? raw.dailyQuestions.gratitudeNotes.slice(0, 80)
+              : [],
+          }
+        : { entries: [], gratitudeNotes: [] },
+    decisionWheel:
+      raw.decisionWheel && raw.decisionWheel.optionsByCategory
+        ? raw.decisionWheel
+        : createDefaultDecisionWheelState(),
+    doodleState:
+      raw.doodleState && typeof raw.doodleState === 'object'
+        ? {
+            strokes: Array.isArray(raw.doodleState.strokes) ? raw.doodleState.strokes.slice(-140) : [],
+            ttt: raw.doodleState.ttt ?? createEmptyDoodleState().ttt,
+            pictionary: raw.doodleState.pictionary ?? createEmptyDoodleState().pictionary,
+          }
+        : createEmptyDoodleState(),
+    cinemaState:
+      raw.cinemaState && typeof raw.cinemaState === 'object'
+        ? raw.cinemaState
+        : createEmptyCinemaState(),
+    memoryMapPins: Array.isArray(raw.memoryMapPins) ? raw.memoryMapPins.slice(0, 80) : [],
+    polaroidLayout:
+      raw.polaroidLayout && typeof raw.polaroidLayout === 'object' ? raw.polaroidLayout : {},
   };
 }
 
@@ -272,6 +336,19 @@ function extractWorkspacePayload(full: SharedSpaceState): WorkspaceSyncPayload {
     chat: chatSanitized,
     scratchpad: full.scratchpad,
     prayers: full.prayers ?? createEmptyPrayersState(),
+    moodStatuses: full.moodStatuses ?? {},
+    timeCapsules: (full.timeCapsules ?? []).slice(0, 40),
+    dailyQuestions: full.dailyQuestions ?? { entries: [], gratitudeNotes: [] },
+    decisionWheel: full.decisionWheel ?? createDefaultDecisionWheelState(),
+    doodleState: full.doodleState
+      ? {
+          ...full.doodleState,
+          strokes: full.doodleState.strokes.slice(-140),
+        }
+      : createEmptyDoodleState(),
+    cinemaState: full.cinemaState ?? createEmptyCinemaState(),
+    memoryMapPins: (full.memoryMapPins ?? []).slice(0, 80),
+    polaroidLayout: full.polaroidLayout ?? {},
   };
 }
 
@@ -329,6 +406,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const workspaceSyncTimerRef = useRef<number | null>(null);
+  const coupleWsRef = useRef<WebSocket | null>(null);
 
   const fallbackIdentity = resolveEffectivePartner({
     email: user?.email,
@@ -638,6 +716,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         const url = buildCoupleWebSocketUrl(token);
         const socket = new WebSocket(url);
         ws = socket;
+        coupleWsRef.current = socket;
 
         socket.onopen = () => {
           reconnectAttempt = 0;
@@ -699,6 +778,8 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
               }
             } else if (msg.type === 'COUPLE_NOTIFICATIONS_SYNC' && Array.isArray(msg.notifications)) {
               setNotifications(msg.notifications);
+            } else if (msg.type === 'COUPLE_LIVE_EVENT') {
+              dispatchCoupleLiveEvent(msg);
             }
           } catch {
             // Ignore malformed sync frames
@@ -706,6 +787,9 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         };
 
         socket.onclose = (ev) => {
+          if (coupleWsRef.current === socket) {
+            coupleWsRef.current = null;
+          }
           if (pingTimer) {
             window.clearInterval(pingTimer);
             pingTimer = null;
@@ -734,6 +818,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (pingTimer) window.clearInterval(pingTimer);
       if (ws) {
+        if (coupleWsRef.current === ws) coupleWsRef.current = null;
         ws.onclose = null;
         ws.close();
       }
@@ -1372,6 +1457,316 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
     showToast('Workspace cleared to fresh empty state');
   }, [scheduleWorkspaceRemoteSync, showToast]);
 
+  // --- Creative Couple Features & Real-Time Live Events ---
+  const sendLiveEvent = useCallback(
+    (eventType: CoupleLiveEventType, payload: Record<string, unknown>) => {
+      const sock = coupleWsRef.current;
+      if (sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: 'COUPLE_LIVE_EVENT', eventType, payload }));
+        return;
+      }
+      // Dispatch locally for immediate feedback + send via HTTP route for paired partner
+      dispatchCoupleLiveEvent({
+        type: 'COUPLE_LIVE_EVENT',
+        eventType,
+        actor: activePartner,
+        actorName: activeDisplayName,
+        payload,
+        sentAt: Date.now(),
+      });
+      void (async () => {
+        const token = await getIdToken().catch(() => null);
+        if (token) {
+          await sendCoupleLiveEventRemote(eventType, payload, { token });
+        }
+      })();
+    },
+    [activePartner, activeDisplayName, getIdToken]
+  );
+
+  const sendHeartbeatNudge = useCallback(
+    (message?: string) => {
+      const note = (message || '').trim().slice(0, 120) || 'Thinking of you right now';
+      sendLiveEvent('HEARTBEAT_NUDGE', { message: note });
+      showToast('Sent a gentle heartbeat pulse');
+    },
+    [sendLiveEvent, showToast]
+  );
+
+  const updateMyMood = useCallback(
+    (patch: Partial<PartnerMoodStatus>) => {
+      commitState((prev) => {
+        const current = prev.moodStatuses?.[activePartner] ?? {
+          moodId: 'free_to_call',
+          customNote: '',
+          updatedAt: Date.now(),
+        };
+        return {
+          ...prev,
+          moodStatuses: {
+            ...(prev.moodStatuses ?? {}),
+            [activePartner]: {
+              ...current,
+              ...patch,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [activePartner, commitState]
+  );
+
+  const addTimeCapsule = useCallback(
+    (capsule: Omit<TimeCapsuleLetter, 'id' | 'author' | 'createdAt' | 'openedAt' | 'openedBy'>) => {
+      const id = `cap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const item: TimeCapsuleLetter = {
+        ...capsule,
+        id,
+        author: activePartner,
+        openedAt: null,
+        openedBy: null,
+        createdAt: Date.now(),
+      };
+      commitState((prev) => ({
+        ...prev,
+        timeCapsules: [item, ...(prev.timeCapsules ?? [])].slice(0, 40),
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${activeDisplayName} sealed a Time-Capsule letter`,
+          `“${item.title}”`,
+          'home'
+        ),
+      }));
+      showToast('Time-capsule letter sealed');
+    },
+    [activePartner, activeDisplayName, commitState, showToast]
+  );
+
+  const openTimeCapsule = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        timeCapsules: (prev.timeCapsules ?? []).map((c) =>
+          c.id === id && !c.openedAt
+            ? { ...c, openedAt: Date.now(), openedBy: activePartner }
+            : c
+        ),
+      }));
+    },
+    [activePartner, commitState]
+  );
+
+  const deleteTimeCapsule = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        timeCapsules: (prev.timeCapsules ?? []).filter((c) => c.id !== id),
+      }));
+      showToast('Time-capsule removed');
+    },
+    [commitState, showToast]
+  );
+
+  const answerDailyQuestion = useCallback(
+    (isoDate: string, answerText: string) => {
+      const clean = answerText.trim().slice(0, 600);
+      if (!clean) return;
+      const meta = getPromptForIsoDate(isoDate);
+      commitState((prev) => {
+        const base: SharedDailyQuestionsState = prev.dailyQuestions ?? { entries: [], gratitudeNotes: [] };
+        const existingIdx = base.entries.findIndex((e) => e.date === isoDate);
+        let nextEntries = [...base.entries];
+        if (existingIdx >= 0) {
+          const existing = nextEntries[existingIdx];
+          nextEntries[existingIdx] = {
+            ...existing,
+            answers: {
+              ...existing.answers,
+              [activePartner]: { text: clean, answeredAt: Date.now() },
+            },
+          };
+        } else {
+          nextEntries = [
+            {
+              date: isoDate,
+              prompt: meta.prompt,
+              category: meta.category,
+              answers: {
+                [activePartner]: { text: clean, answeredAt: Date.now() },
+              },
+            },
+            ...nextEntries,
+          ].slice(0, 120);
+        }
+        return {
+          ...prev,
+          dailyQuestions: {
+            ...base,
+            entries: nextEntries,
+          },
+          activities: pushActivity(
+            prev,
+            activePartner,
+            `${activeDisplayName} answered today’s couple question`,
+            meta.prompt,
+            'home'
+          ),
+        };
+      });
+      showToast('Daily answer saved');
+    },
+    [activePartner, activeDisplayName, commitState, showToast]
+  );
+
+  const addGratitudeNote = useCallback(
+    (text: string) => {
+      const clean = text.trim().slice(0, 280);
+      if (!clean) return;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      commitState((prev) => {
+        const base: SharedDailyQuestionsState = prev.dailyQuestions ?? { entries: [], gratitudeNotes: [] };
+        return {
+          ...prev,
+          dailyQuestions: {
+            ...base,
+            gratitudeNotes: [
+              {
+                id: `gr_${Date.now().toString(36)}`,
+                date: todayIso,
+                author: activePartner,
+                text: clean,
+                createdAt: Date.now(),
+              },
+              ...base.gratitudeNotes,
+            ].slice(0, 80),
+          },
+        };
+      });
+      showToast('Added to gratitude keepsake');
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const updateDecisionWheel = useCallback(
+    (updater: (prev: SharedDecisionWheelState) => SharedDecisionWheelState) => {
+      commitState((prev) => ({
+        ...prev,
+        decisionWheel: updater(prev.decisionWheel ?? createDefaultDecisionWheelState()),
+      }));
+    },
+    [commitState]
+  );
+
+  const updateDoodleState = useCallback(
+    (updater: (prev: SharedDoodleState) => SharedDoodleState) => {
+      commitState((prev) => {
+        const next = updater(prev.doodleState ?? createEmptyDoodleState());
+        return {
+          ...prev,
+          doodleState: {
+            ...next,
+            strokes: next.strokes.slice(-140),
+          },
+        };
+      });
+    },
+    [commitState]
+  );
+
+  const updateCinemaState = useCallback(
+    (updater: (prev: SharedCinemaState) => SharedCinemaState) => {
+      commitState((prev) => ({
+        ...prev,
+        cinemaState: updater(prev.cinemaState ?? createEmptyCinemaState()),
+      }));
+    },
+    [commitState]
+  );
+
+  const addMemoryMapPin = useCallback(
+    (pin: Omit<MemoryMapPin, 'id' | 'addedBy' | 'createdAt'>) => {
+      const id = `pin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      commitState((prev) => ({
+        ...prev,
+        memoryMapPins: [
+          {
+            ...pin,
+            id,
+            addedBy: activePartner,
+            createdAt: Date.now(),
+          },
+          ...(prev.memoryMapPins ?? []),
+        ].slice(0, 80),
+      }));
+      showToast(`Pinned ${pin.name} on your shared map`);
+    },
+    [activePartner, commitState, showToast]
+  );
+
+  const deleteMemoryMapPin = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        memoryMapPins: (prev.memoryMapPins ?? []).filter((p) => p.id !== id),
+      }));
+      showToast('Map pin removed');
+    },
+    [commitState, showToast]
+  );
+
+  const updatePolaroidPosition = useCallback(
+    (memoryId: string, pos: PolaroidCardPosition) => {
+      commitState((prev) => ({
+        ...prev,
+        polaroidLayout: {
+          ...(prev.polaroidLayout ?? {}),
+          [memoryId]: pos,
+        },
+      }));
+    },
+    [commitState]
+  );
+
+  const shareSongToChat = useCallback(
+    (track: { title: string; artist: string; videoId?: string; url?: string }) => {
+      const link =
+        track.url ||
+        (track.videoId ? `https://music.youtube.com/watch?v=${encodeURIComponent(track.videoId)}` : '');
+      const text = link
+        ? `🎵 Now playing: *${track.title}* — ${track.artist}\n${link}`
+        : `🎵 Now playing: *${track.title}* — ${track.artist}`;
+      const msgId = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      commitState((prev) => ({
+        ...prev,
+        chat: {
+          ...prev.chat,
+          us: [
+            ...prev.chat.us,
+            {
+              id: msgId,
+              w: 'me',
+              k: 't',
+              x: text,
+              ts: Date.now(),
+              s: 2,
+            },
+          ],
+        },
+        activities: pushActivity(
+          prev,
+          activePartner,
+          `${activeDisplayName} shared a song to chat`,
+          `${track.title} — ${track.artist}`,
+          'chat'
+        ),
+      }));
+      showToast('Shared song to Couple Chat');
+    },
+    [activePartner, activeDisplayName, commitState, showToast]
+  );
+
   const openPlanner = useCallback((ctx = 'general') => {
     setPlannerContext(ctx);
     setPlannerOpen(true);
@@ -1438,6 +1833,21 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
         togglePrayerCheckIn,
         sendPrayerReminder,
         updateTasbih,
+        sendLiveEvent,
+        sendHeartbeatNudge,
+        updateMyMood,
+        addTimeCapsule,
+        openTimeCapsule,
+        deleteTimeCapsule,
+        answerDailyQuestion,
+        addGratitudeNote,
+        updateDecisionWheel,
+        updateDoodleState,
+        updateCinemaState,
+        addMemoryMapPin,
+        deleteMemoryMapPin,
+        updatePolaroidPosition,
+        shareSongToChat,
         notifications,
         unreadNotificationCount,
         liveAlertBanner,

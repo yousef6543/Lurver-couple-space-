@@ -42,6 +42,7 @@ import {
   updateOverlayNotePartnerStateFirestore,
 } from '../services/coupleFirestore';
 import { buildSoloSpaceId } from '../utils/coupleFirestoreLogic';
+import { computeSmartNoteSpawnPosition, type RectBox } from '../utils/creativeSpaceLogic';
 
 export interface OverlayNoteStyleDraft {
   noteStyle?: OverlayNoteStyle;
@@ -281,8 +282,32 @@ export function OverlayNotesProvider({ children }: { children: React.ReactNode }
         const defaultTargetY = Math.min(vh - defaultH - 104, 164 + (slot % 2) * 32);
         const targetX = typeof x === 'number' ? x - defaultW / 2 : defaultTargetX;
         const targetY = typeof y === 'number' ? y - 40 : defaultTargetY;
-        const pos = clampNotePosition(targetX, targetY, defaultW, defaultH, vw, vh);
         const size = clampNoteSize(defaultW, defaultH, vw, vh);
+
+        // Smart avoidance: if user drops a note without explicit coordinates (or right over the docked player),
+        // avoid spawning behind an open floating YouTube window.
+        let avoidRect: RectBox | null = null;
+        if (typeof document !== 'undefined' && typeof x !== 'number') {
+          const ytEl = document.querySelector<HTMLElement>('[data-testid="floating-youtube-window"]');
+          if (ytEl) {
+            const style = window.getComputedStyle(ytEl);
+            const opacity = Number.parseFloat(style.opacity || '1');
+            if (opacity > 0.2 && style.pointerEvents !== 'none') {
+              const r = ytEl.getBoundingClientRect();
+              if (r.width > 40 && r.height > 40) {
+                avoidRect = { x: r.left, y: r.top, width: r.width, height: r.height };
+              }
+            }
+          }
+        }
+
+        const smartPos = computeSmartNoteSpawnPosition(
+          { x: targetX, y: targetY, width: size.width, height: size.height },
+          avoidRect,
+          vw,
+          vh
+        );
+        const pos = clampNotePosition(smartPos.x, smartPos.y, size.width, size.height, vw, vh);
 
         createdNote = {
           ...createOverlayNote({

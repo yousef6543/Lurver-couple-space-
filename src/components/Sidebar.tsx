@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -15,16 +15,39 @@ import {
 import { useSpace, type AppView } from '../context/SpaceContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { fetchTelegramUnreadSummary } from '../services/telegramClient';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function Sidebar() {
   const { view, setView, activeDisplayName, pairedPartnerName, prayersEnabled } = useSpace();
-  const { user, pairStatus, reopenPairingScreen } = useAuth();
+  const { user, pairStatus, reopenPairingScreen, getIdToken } = useAuth();
   const { t } = useLanguage();
+  const [tgUnreadCount, setTgUnreadCount] = useState(0);
 
-  const navItems: Array<{ id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  useEffect(() => {
+    if (!user || user.isGuest) {
+      setTgUnreadCount(0);
+      return;
+    }
+    let active = true;
+    const loadUnread = async () => {
+      const summary = await fetchTelegramUnreadSummary(getIdToken);
+      if (active) {
+        setTgUnreadCount(summary.connected ? summary.unreadTotal : 0);
+      }
+    };
+    void loadUnread();
+    const iv = window.setInterval(() => void loadUnread(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(iv);
+    };
+  }, [user, getIdToken, view]);
+
+  const navItems: Array<{ id: AppView; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: 'home', label: t('nav.home'), icon: Home },
     { id: 'chat', label: t('nav.chat'), icon: MessageSquare },
-    { id: 'telegram', label: 'Telegram', icon: Send },
+    { id: 'telegram', label: 'Telegram', icon: Send, badge: tgUnreadCount > 0 ? tgUnreadCount : undefined },
     { id: 'tasks', label: t('nav.tasks'), icon: Check },
     { id: 'calendar', label: t('nav.calendar'), icon: Calendar },
     { id: 'rooms', label: t('nav.rooms'), icon: Clock },
@@ -65,7 +88,7 @@ export function Sidebar() {
         aria-label="Primary navigation"
         className="flex lg:flex-col gap-0.5 sm:gap-1 lg:gap-1.5 mt-2.5 lg:mt-10 overflow-x-auto lg:overflow-y-auto pb-0.5 lg:pb-2 -mx-1 px-1 lg:mx-0 lg:px-0"
       >
-        {navItems.map(({ id, label, icon: Icon }) => {
+        {navItems.map(({ id, label, icon: Icon, badge }) => {
           const active = view === id;
           return (
             <button
@@ -83,7 +106,16 @@ export function Sidebar() {
               }}
             >
               <Icon className="w-3.5 h-3.5 lg:w-5 lg:h-5 shrink-0" />
-              <span>{label}</span>
+              <span className="flex-1">{label}</span>
+              {typeof badge === 'number' && badge > 0 && (
+                <span
+                  data-testid={`nav-badge-${id}`}
+                  className="min-w-[20px] h-[20px] px-1.5 rounded-full text-[10px] font-extrabold leading-[20px] text-center tabular-nums"
+                  style={{ background: 'var(--acc)', color: 'var(--acc-ink)' }}
+                >
+                  {badge > 99 ? '99+' : badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -93,6 +125,7 @@ export function Sidebar() {
         className="hidden lg:grid gap-2.5 mt-auto pt-[18px] border-t text-sm font-medium"
         style={{ borderColor: 'var(--line)', color: 'var(--mut)' }}
       >
+        <PWAInstallButton />
         <div className="flex items-center gap-2.5">
           <span className="w-2.5 h-2.5 rounded-full inline-block shrink-0" style={{ background: 'var(--ok)' }} />
           <span className="truncate">{t('sidebar.signedIn', { name: activeDisplayName })}</span>

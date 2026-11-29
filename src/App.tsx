@@ -31,9 +31,13 @@ import { PairingGateView } from './components/PairingGateView';
 import { WallpaperProvider } from './context/WallpaperContext';
 import { BackgroundWallpaper } from './components/BackgroundWallpaper';
 import { WallpaperPickerModal } from './components/WallpaperPickerModal';
+import { HeartbeatRippleOverlay } from './components/HeartbeatRippleOverlay';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { usePartnerReminders } from './hooks/usePartnerReminders';
 
 function AppShell() {
   const { view, prayersEnabled, toastMessage } = useSpace();
+  usePartnerReminders();
   const isFullViewportView = view === 'chat' || view === 'telegram';
 
   return (
@@ -80,6 +84,8 @@ function AppShell() {
 
       <OverlayNotesLayer />
       <LiveNotificationBanner />
+      <HeartbeatRippleOverlay />
+      <OfflineIndicator />
       <PersistentMusicBar />
       <DeepPlannerModal />
       <GlobalSearchModal />
